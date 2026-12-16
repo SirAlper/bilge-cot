@@ -1,0 +1,9 @@
+model_path: "models/bilge-9b-4bit-head8"
+model_repo: "mesutfelat/mesutfelat-Bilge-9B-base-MLX-4bit-head-8bit"
+prompt: "Türkiye'nin başkenti"
+max_tokens: 64
+temp: 0.0
+repetition_penalty: 1.0
+seed: 0
+ignore_chat_template: true
+output_dir: "outputs/faz0_smoke"

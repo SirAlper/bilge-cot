@@ -1,0 +1,19 @@
+base_model: "BILGEM-AI/Bilge-9B-base"
+local_mlx_model: "models/bilge-9b-4bit-head8"
+local_mlx_repo: "mesutfelat/mesutfelat-Bilge-9B-base-MLX-4bit-head-8bit"
+reference_reasoning_model: "AlperKTS/KTS-Bilge-9B-Reasoning"
+mlx_search_queries:
+  - "Bilge-9B mlx"
+  - "Bilge-9B-base-mlx"
+  - "mesutfelat Bilge"
+expected_vocab_size: 144000
+expected_rope_theta: 1000000.0
+required_repetition_penalty: 1.0
+expected_special_tokens:
+  0: "<|im_start|>"
+  1: "<|im_end|>"
+  2: "<|pad|>"
+  6: "<tool_call>"
+  8: "<|bilge_reserved_special_token_2|>"
+  9: "<|bilge_reserved_special_token_3|>"
+output_report: "reports/model_facts.md"
