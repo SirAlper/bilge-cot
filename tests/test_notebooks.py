@@ -47,6 +47,21 @@ def test_kaggle_eval_notebook_structure_and_rules() -> None:
     assert "limit=20" in all_source
     assert 0 <= smoke_pos < gsm_full_pos < math_full_pos
 
+    # Smoke20 guard rails (acc in [0.35, 0.85], truncated_rate <= 0.20) & MLX reference check
+    assert "0.35" in all_source
+    assert "0.85" in all_source
+    assert "0.20" in all_source or "0.2" in all_source
+    assert "mlx_smoke20_reference.json" in all_source
+    assert "math-verify" in install_src
+
+    # Committed MLX 20-question reference file must exist and have 20 items
+    ref_path = Path("reports/mlx_smoke20_reference.json")
+    assert ref_path.is_file()
+    ref_data = json.loads(ref_path.read_text(encoding="utf-8"))
+    assert len(ref_data["items"]) == 20
+    for item in ref_data["items"]:
+        assert "id" in item and "pred" in item and "gold" in item
+
     # 2xT4 configuration & required datasets
     assert "half" in all_source
     assert "tensor_parallel_size" in all_source

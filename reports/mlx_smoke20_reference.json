@@ -1,0 +1,131 @@
+{
+  "source_run_id": "bilge9b_base_gsm8k_sub200_rp10",
+  "model": "mesutfelat/mesutfelat-Bilge-9B-base-MLX-4bit-head-8bit",
+  "dataset": "gsm8k_tr_sub200[:20]",
+  "repetition_penalty": 1.0,
+  "seed": 0,
+  "count": 20,
+  "acc": 0.7,
+  "items": [
+    {
+      "id": "gsm8k_tr:0002",
+      "gold": "14",
+      "pred": "14",
+      "correct": true
+    },
+    {
+      "id": "gsm8k_tr:0025",
+      "gold": "8",
+      "pred": "8",
+      "correct": true
+    },
+    {
+      "id": "gsm8k_tr:0027",
+      "gold": "20",
+      "pred": "-160",
+      "correct": false
+    },
+    {
+      "id": "gsm8k_tr:0028",
+      "gold": "9",
+      "pred": "9",
+      "correct": true
+    },
+    {
+      "id": "gsm8k_tr:0033",
+      "gold": "104",
+      "pred": "94",
+      "correct": false
+    },
+    {
+      "id": "gsm8k_tr:0044",
+      "gold": "460",
+      "pred": "460",
+      "correct": true
+    },
+    {
+      "id": "gsm8k_tr:0046",
+      "gold": "595",
+      "pred": "585",
+      "correct": false
+    },
+    {
+      "id": "gsm8k_tr:0054",
+      "gold": "45",
+      "pred": "255",
+      "correct": false
+    },
+    {
+      "id": "gsm8k_tr:0067",
+      "gold": "70000",
+      "pred": "120,000",
+      "correct": false
+    },
+    {
+      "id": "gsm8k_tr:0074",
+      "gold": "70",
+      "pred": "70",
+      "correct": true
+    },
+    {
+      "id": "gsm8k_tr:0079",
+      "gold": "36",
+      "pred": "36",
+      "correct": true
+    },
+    {
+      "id": "gsm8k_tr:0080",
+      "gold": "4",
+      "pred": "4",
+      "correct": true
+    },
+    {
+      "id": "gsm8k_tr:0082",
+      "gold": "60",
+      "pred": "60",
+      "correct": true
+    },
+    {
+      "id": "gsm8k_tr:0092",
+      "gold": "6",
+      "pred": "6",
+      "correct": true
+    },
+    {
+      "id": "gsm8k_tr:0093",
+      "gold": "225",
+      "pred": "225",
+      "correct": true
+    },
+    {
+      "id": "gsm8k_tr:0118",
+      "gold": "40",
+      "pred": "40",
+      "correct": true
+    },
+    {
+      "id": "gsm8k_tr:0125",
+      "gold": "6",
+      "pred": "6",
+      "correct": true
+    },
+    {
+      "id": "gsm8k_tr:0127",
+      "gold": "50",
+      "pred": "50",
+      "correct": true
+    },
+    {
+      "id": "gsm8k_tr:0128",
+      "gold": "30",
+      "pred": "30",
+      "correct": true
+    },
+    {
+      "id": "gsm8k_tr:0141",
+      "gold": "75",
+      "pred": "45",
+      "correct": false
+    }
+  ]
+}

@@ -557,3 +557,69 @@ def test_math500_fewshot_prompt_and_configs() -> None:
         assert int(cfg["chunk_size"]) == 128
 
 
+def test_run_evaluation_resume_recovers_from_truncated_last_line(tmp_path: Path) -> None:
+    eval_file = tmp_path / "mini3.jsonl"
+    rows = [
+        {"id": "q1", "question": "1+1?", "gold": "2", "answer_type": "int"},
+        {"id": "q2", "question": "2+2?", "gold": "4", "answer_type": "int"},
+        {"id": "q3", "question": "3+3?", "gold": "6", "answer_type": "int"},
+    ]
+    eval_file.write_text("\n".join(json.dumps(r) for r in rows) + "\n", encoding="utf-8")
+
+    cfg = {
+        "run_id": "trunc_resume",
+        "dataset_path": str(eval_file),
+        "dataset_name": "mini3",
+        "model_name": "mock",
+        "backend": "mock",
+        "prompt_mode": "base_fewshot",
+        "max_new_tokens": 64,
+        "temperature": 0.0,
+        "top_p": 1.0,
+        "repetition_penalty": 1.0,
+        "chunk_size": 2,
+        "seed": 0,
+        "num_samples": 1,
+        "output_root": str(tmp_path / "outputs"),
+    }
+
+    run_dir = tmp_path / "outputs" / "trunc_resume"
+    run_dir.mkdir(parents=True, exist_ok=True)
+    valid_q1 = {
+        "id": "q1",
+        "question": "1+1?",
+        "gold": "2",
+        "answer_type": "int",
+        "category": None,
+        "steps": None,
+        "samples": [
+            {
+                "sample_idx": 0,
+                "text": "Cevap: 2",
+                "pred": "2",
+                "correct": True,
+                "num_tokens": 2,
+                "finish_reason": "stop",
+                "generation_tps": None,
+            }
+        ],
+    }
+    # Simulate crash halfway through writing q2
+    (run_dir / "generations.jsonl").write_text(
+        json.dumps(valid_q1) + "\n" + '{"id": "q2", "samples": [{"text": "Ceva',
+        encoding="utf-8",
+    )
+
+    backend = MockBackend(["Cevap: 4", "Cevap: 6"], supports_batch=True)
+    with pytest.warns(UserWarning, match="truncated"):
+        summary = run_evaluation(cfg, backend_override=backend, resume=True)
+
+    assert backend.batch_calls == 1
+    assert backend.last_batch_size == 2  # re-runs q2 + q3 cleanly
+    assert summary["metrics"]["num_questions"] == 3
+    assert summary["metrics"]["acc"] == pytest.approx(1.0)
+    # File must now parse cleanly with zero warnings
+    reloaded = read_jsonl(run_dir / "generations.jsonl")
+    assert [r["id"] for r in reloaded] == ["q1", "q2", "q3"]
+
+

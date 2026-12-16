@@ -587,6 +587,37 @@ def _try_exact_fraction(raw: str) -> Fraction | None:
     return None
 
 
+def _wrap_latex_dollar(s: str) -> str:
+    stripped = s.strip()
+    if stripped.startswith("$") and stripped.endswith("$"):
+        return stripped
+    return f"${stripped}$"
+
+
+def _math_verify_equal(pred: str, gold: str) -> bool:
+    """Use `math-verify` for symbolic/LaTeX equivalence (falls back cleanly if unavailable)."""
+    try:
+        from math_verify import parse, verify
+    except Exception:
+        return False
+
+    try:
+        # Pass 1: raw text (handles units like "9 cm^2" -> 9 and "x = 5" -> 5)
+        g_raw = parse(gold)
+        p_raw = parse(pred)
+        if g_raw and p_raw and verify(g_raw, p_raw):
+            return True
+
+        # Pass 2: $-wrapped LaTeX (handles \sqrt{117} == 3\sqrt{13}, \frac, \pi, tuples)
+        g_tex = parse(_wrap_latex_dollar(gold))
+        p_tex = parse(_wrap_latex_dollar(pred))
+        if g_tex and p_tex and verify(g_tex, p_tex):
+            return True
+    except Exception:
+        return False
+    return False
+
+
 def answers_equal(
     pred: str | None,
     gold: str | None,
@@ -615,6 +646,10 @@ def answers_equal(
         p_t = _normalize_time(pred_s)
         g_t = _normalize_time(gold_s)
         return p_t is not None and g_t is not None and p_t == g_t
+
+    # 2B. Symbolic / LaTeX expressions: prefer math-verify, fallback to rules below
+    if answer_type == "expr" and _math_verify_equal(pred_s, gold_s):
+        return True
 
     # 3. Exact fraction check when both are integer fractions
     p_frac = _try_exact_fraction(pred_s)

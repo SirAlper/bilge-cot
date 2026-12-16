@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import random
+import warnings
 from pathlib import Path
 from typing import Any
 
@@ -16,13 +17,33 @@ def write_jsonl(path: str | Path, rows: list[dict[str, Any]]) -> None:
             fh.write(json.dumps(row, ensure_ascii=False) + "\n")
 
 
-def read_jsonl(path: str | Path) -> list[dict[str, Any]]:
+def read_jsonl(
+    path: str | Path,
+    *,
+    skip_truncated_last_line: bool = False,
+) -> list[dict[str, Any]]:
+    """Read a JSONL file.
+
+    When `skip_truncated_last_line=True`, an unparseable trailing non-empty line
+    (e.g. from an interrupted write) is skipped with a UserWarning instead of
+    crashing; corruption in any earlier line still raises JSONDecodeError.
+    """
+    p = Path(path)
+    raw_lines = [line.strip() for line in p.read_text(encoding="utf-8").splitlines() if line.strip()]
     rows: list[dict[str, Any]] = []
-    with Path(path).open("r", encoding="utf-8") as fh:
-        for line in fh:
-            line = line.strip()
-            if line:
-                rows.append(json.loads(line))
+    last_idx = len(raw_lines) - 1
+    for idx, line in enumerate(raw_lines):
+        try:
+            rows.append(json.loads(line))
+        except json.JSONDecodeError as exc:
+            if skip_truncated_last_line and idx == last_idx:
+                warnings.warn(
+                    f"Skipping truncated last JSONL line in {p}: {exc}",
+                    UserWarning,
+                    stacklevel=2,
+                )
+                break
+            raise
     return rows
 
 

@@ -12,6 +12,7 @@ dependencies = [
     "sentence-transformers",
     "datasketch",
     "lingua-language-detector",
+    "math-verify",
     "pyyaml",
     "rich",
 ]

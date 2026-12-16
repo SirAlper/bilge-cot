@@ -13,7 +13,7 @@ import yaml
 
 from bilgecot.answers import answers_equal, extract_answer
 from bilgecot.eval.backends import GenerationBackend, build_backend
-from bilgecot.eval.datasets import read_jsonl
+from bilgecot.eval.datasets import read_jsonl, write_jsonl
 from bilgecot.eval.metrics import compute_eval_metrics
 from bilgecot.eval.prompts import build_prompt, default_stop_sequences, prompt_metadata
 
@@ -88,8 +88,17 @@ def run_evaluation(
     gen_path = run_dir / "generations.jsonl"
     existing_by_id: dict[str, dict[str, Any]] = {}
     if resume and gen_path.is_file():
-        for rec in read_jsonl(gen_path):
+        raw_nonempty = sum(
+            1
+            for line in gen_path.read_text(encoding="utf-8").splitlines()
+            if line.strip()
+        )
+        loaded_rows = read_jsonl(gen_path, skip_truncated_last_line=True)
+        for rec in loaded_rows:
             existing_by_id[str(rec["id"])] = rec
+        if len(loaded_rows) < raw_nonempty:
+            # Rewrite cleanly so subsequent appends never concatenate onto a partial tail
+            write_jsonl(gen_path, loaded_rows)
 
     meta = {
         "run_id": run_id,

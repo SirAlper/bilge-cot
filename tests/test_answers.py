@@ -230,6 +230,11 @@ def test_extract_marker_line_falls_back_to_first_number(
         (r"\frac{\sqrt{8}}{2}", r"\sqrt{2}", "expr", True),
         (r"\left(3, \frac{\pi}{2}\right)", r"(3, \pi/2)", "expr", True),
         ("3x + 1", "3x + 2", "expr", False),
+        ("x = 5", "5", "expr", True),
+        ("90", r"90^\circ", "expr", True),
+        ("9 cm^2", "9", "expr", True),
+        (r"\sqrt{117}", r"3\sqrt{13}", "expr", True),
+        ("4.67", r"\frac{14}{3}", "expr", False),
         (None, "42", "int", False),
     ],
 )

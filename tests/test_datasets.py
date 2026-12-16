@@ -2,10 +2,15 @@
 
 from __future__ import annotations
 
+from pathlib import Path
+import json
+import pytest
+
 from bilgecot.answers import answers_equal
 from bilgecot.eval.datasets import (
     convert_gsm8k_tr_records,
     convert_math500_tr_records,
+    read_jsonl,
     sample_subset,
 )
 from bilgecot.eval.yerli_tr_mini import build_yerli_tr_mini
@@ -83,3 +88,28 @@ def test_yerli_tr_mini_has_50_verified_unique_questions() -> None:
         assert answers_equal(r["gold"], r["gold"], answer_type=r["answer_type"])
         # Verify the embedded Python check expression matches gold
         assert r["verified_by_python"] is True
+
+
+def test_read_jsonl_skips_truncated_last_line_with_warning(tmp_path: Path) -> None:
+    p = tmp_path / "partial.jsonl"
+    p.write_text(
+        json.dumps({"id": "q1", "gold": "1"}) + "\n"
+        + json.dumps({"id": "q2", "gold": "2"}) + "\n"
+        + '{"id": "q3", "gold": "3',  # truncated trailing line
+        encoding="utf-8",
+    )
+    with pytest.warns(UserWarning, match="truncated"):
+        rows = read_jsonl(p, skip_truncated_last_line=True)
+    assert [r["id"] for r in rows] == ["q1", "q2"]
+
+
+def test_read_jsonl_raises_on_corrupted_middle_line(tmp_path: Path) -> None:
+    p = tmp_path / "corrupt_mid.jsonl"
+    p.write_text(
+        json.dumps({"id": "q1"}) + "\n"
+        + '{"id": "broken"\n'
+        + json.dumps({"id": "q3"}) + "\n",
+        encoding="utf-8",
+    )
+    with pytest.raises(json.JSONDecodeError):
+        read_jsonl(p, skip_truncated_last_line=True)
