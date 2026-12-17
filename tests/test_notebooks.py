@@ -60,6 +60,15 @@ def test_kaggle_eval_notebook_structure_and_rules() -> None:
     assert '"--resume"' in all_source
     assert "VLLMBackend(" not in all_source  # Never instantiate multiple LLMs in-process
     assert "RUN_BILGE = False" in all_source
+    assert "ONLY_MODELS = []" in code_source
+    assert "except subprocess.CalledProcessError" in code_source
+    assert "BAŞARISIZ:" in code_source
+    assert "stderr=subprocess.PIPE" in code_source
+    assert "max_lines=60" in code_source
+    assert "finally:" in code_source
+    assert "sync_outputs_to_working()" in code_source
+    assert "Başarılı modeller:" in code_source
+    assert "Atlanan / başarısız modeller:" in code_source
     assert "smoke_acc < 0.35 or smoke_trunc > 0.20" in code_source
     assert "smoke_acc > 0.85" in code_source
     assert "UYARI: beklenenden yüksek, puanlamayı kontrol et" in code_source

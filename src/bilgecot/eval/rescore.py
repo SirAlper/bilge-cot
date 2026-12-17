@@ -8,9 +8,29 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
+import yaml
+
 from bilgecot.answers import answers_equal, extract_answer
 from bilgecot.eval.datasets import read_jsonl, write_jsonl
 from bilgecot.eval.metrics import compute_eval_metrics
+
+
+def find_eval_config_by_run_id(
+    run_id: str,
+    config_dir: str | Path = "configs/eval",
+) -> dict[str, Any] | None:
+    """Search `configs/eval/*.yaml` for a config whose `run_id` matches `run_id`."""
+    cdir = Path(config_dir)
+    if not cdir.is_dir():
+        return None
+    for path in sorted(cdir.glob("*.yaml")):
+        try:
+            data = yaml.safe_load(path.read_text(encoding="utf-8"))
+        except Exception:
+            continue
+        if isinstance(data, dict) and str(data.get("run_id", "")) == run_id:
+            return data
+    return None
 
 
 def _get_git_hash() -> str:
@@ -31,12 +51,15 @@ def rescore_run(
     run_dir: str | Path,
     *,
     dataset_path_override: str | Path | None = None,
+    config_dir: str | Path = "configs/eval",
     compute_tr_ratio: bool = True,
 ) -> dict[str, Any]:
     """Re-extract and re-grade every sample in `generations.jsonl` without loading any model.
 
+    Works even if `meta.json` and `summary.json` are missing by discovering the matching
+    YAML config from `configs/eval/` via `run_id == run_dir.name`.
     Enriches records with dataset metadata (level, subject, category, steps) when available
-    and updates `summary.json` with `rescored_at`.
+    and updates/creates `summary.json` with `rescored_at`.
     """
     rdir = Path(run_dir)
     gen_path = rdir / "generations.jsonl"
@@ -52,7 +75,7 @@ def rescore_run(
         if summary_path.is_file()
         else {}
     )
-    cfg = meta.get("config") or {}
+    cfg = meta.get("config") or find_eval_config_by_run_id(rdir.name, config_dir=config_dir) or {}
 
     ds_lookup: dict[str, dict[str, Any]] = {}
     ds_candidate = dataset_path_override or cfg.get("dataset_path")
@@ -114,8 +137,10 @@ def rescore_run(
     new_summary.setdefault("dataset_name", cfg.get("dataset_name"))
     new_summary.setdefault("prompt_mode", prompt_mode)
     new_summary.setdefault("repetition_penalty", float(cfg.get("repetition_penalty", 1.0)))
+    new_summary.setdefault("temperature", float(cfg.get("temperature", 0.0)))
+    new_summary.setdefault("max_new_tokens", int(cfg.get("max_new_tokens", 512)))
     new_summary.setdefault("seed", int(cfg.get("seed", 0)))
-    new_summary.setdefault("git_hash", meta.get("git_hash", "unknown"))
+    new_summary.setdefault("git_hash", meta.get("git_hash", _get_git_hash()))
     if prev_acc is not None:
         new_summary["previous_acc"] = prev_acc
     new_summary["rescored_at"] = now_utc

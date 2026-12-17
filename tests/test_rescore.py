@@ -181,3 +181,80 @@ def test_compute_matched_subset_comparison(tmp_path: Path) -> None:
     assert comp["left_correct"] == 1
     assert comp["right_correct"] == 2
     assert comp["same_pred"] == 1
+
+
+def test_rescore_run_without_meta_or_summary_discovers_config_by_run_id(tmp_path: Path) -> None:
+    ds_path = tmp_path / "math_mini.jsonl"
+    ds_path.write_text(
+        json.dumps(
+            {
+                "id": "math500_tr:0000",
+                "question": "Q1",
+                "gold": "10",
+                "answer_type": "expr",
+                "level": "1",
+                "subject": "Algebra",
+            }
+        )
+        + "\n",
+        encoding="utf-8",
+    )
+
+    cfg_dir = tmp_path / "configs"
+    cfg_dir.mkdir()
+    (cfg_dir / "qwen_math.yaml").write_text(
+        "\n".join(
+            [
+                'run_id: "qwen_test_math_run"',
+                'model_name: "Qwen3-8B-Base (4-shot)"',
+                'backend: "vllm"',
+                'dataset_name: "math500_tr"',
+                f'dataset_path: "{ds_path}"',
+                'prompt_mode: "math_fewshot"',
+                'answer_type: "expr"',
+                "max_new_tokens: 512",
+                "temperature: 0.0",
+                "repetition_penalty: 1.0",
+                "seed: 0",
+            ]
+        )
+        + "\n",
+        encoding="utf-8",
+    )
+
+    # Directory has ONLY generations.jsonl — no meta.json, no summary.json!
+    run_dir = tmp_path / "outputs" / "qwen_test_math_run"
+    run_dir.mkdir(parents=True)
+    (run_dir / "generations.jsonl").write_text(
+        json.dumps(
+            {
+                "id": "math500_tr:0000",
+                "question": "Q1",
+                "gold": "10",
+                "samples": [
+                    {
+                        "sample_idx": 0,
+                        "text": "Cevap: %10",
+                        "pred": "%10",
+                        "correct": False,
+                        "num_tokens": 12,
+                        "finish_reason": "stop",
+                    }
+                ],
+            }
+        )
+        + "\n",
+        encoding="utf-8",
+    )
+
+    summary = rescore_run(run_dir, config_dir=cfg_dir, compute_tr_ratio=False)
+    assert summary["run_id"] == "qwen_test_math_run"
+    assert summary["model_name"] == "Qwen3-8B-Base (4-shot)"
+    assert summary["backend"] == "vllm"
+    assert summary["dataset_name"] == "math500_tr"
+    assert summary["max_new_tokens"] == 512
+    assert "rescored_at" in summary
+    assert summary["metrics"]["acc"] == pytest.approx(1.0)
+    assert summary["metrics"]["by_level"]["1"]["correct"] == 1
+    assert summary["metrics"]["by_subject"]["Algebra"]["correct"] == 1
+    assert (run_dir / "summary.json").is_file()
