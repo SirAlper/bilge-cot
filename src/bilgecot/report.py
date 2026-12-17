@@ -1,4 +1,4 @@
-"""Markdown report generator for Faz 1 baseline and regression results."""
+"""Markdown report generator for Faz 1 baseline, rescoring, and regression results."""
 
 from __future__ import annotations
 
@@ -19,6 +19,21 @@ def _fmt_num(val: float | None, digits: int = 1) -> str:
     return f"{val:.{digits}f}"
 
 
+def _canonical_model_key(model_name: str) -> str:
+    low = model_name.lower()
+    if "kts-bilge" in low:
+        return "KTS-Bilge-9B-Reasoning"
+    if "bilge-9b-base" in low:
+        return "Bilge-9B-base"
+    if "qwen3.5-9b" in low:
+        return "Qwen3.5-9B-Base"
+    if "qwen3-8b-base" in low:
+        return "Qwen3-8B-Base"
+    if "qwen3-8b" in low:
+        return "Qwen3-8B (thinking)"
+    return model_name
+
+
 def load_summaries(paths: list[str | Path]) -> list[dict[str, Any]]:
     out: list[dict[str, Any]] = []
     for p in paths:
@@ -28,13 +43,19 @@ def load_summaries(paths: list[str | Path]) -> list[dict[str, Any]]:
     return out
 
 
-def render_baseline_markdown(summaries: list[dict[str, Any]]) -> str:
+def render_baseline_markdown(
+    summaries: list[dict[str, Any]],
+    *,
+    matched_sub200: dict[str, Any] | None = None,
+) -> str:
     """Render Faz 1 `reports/baseline.md` from run summary JSON dicts."""
     by_key: dict[tuple[str, str], dict[str, Any]] = {}
     for s in summaries:
         rp = float(s.get("repetition_penalty", 1.0))
         if abs(rp - 1.0) < 1e-6:
-            by_key[(str(s.get("model_name", "")), str(s.get("dataset_name", "")))] = s
+            mkey = _canonical_model_key(str(s.get("model_name", "")))
+            dname = str(s.get("dataset_name", ""))
+            by_key[(mkey, dname)] = s
 
     def cell(model: str, ds: str) -> str:
         s = by_key.get((model, ds))
@@ -42,58 +63,121 @@ def render_baseline_markdown(summaries: list[dict[str, Any]]) -> str:
             return "_bulut / bekliyor_"
         m = s.get("metrics") or {}
         n = m.get("num_questions", 0)
-        return f"**{_fmt_pct(m.get('acc'))}** (n={n})"
+        trunc = m.get("truncated_rate")
+        trunc_note = f", kesilen {_fmt_pct(trunc)}" if trunc and trunc >= 0.05 else ""
+        return f"**{_fmt_pct(m.get('acc'))}** (n={n}{trunc_note})"
 
     lines: list[str] = [
         "# Baseline Değerlendirme Raporu (`reports/baseline.md`)",
         "",
         "> Protokol: `transformers>=5`, `repetition_penalty=1.0` (regresyon testi hariç), "
-        "base modelde kendi yazdığımız 5 Türkçe few-shot örneği + greedy + BOS ekli (`max_new_tokens=512`).",
+        "`generation_config=\"vllm\"`, BOS ekli (`add_bos=True`). GSM8K-TR & yerli set 5-shot Türkçe CoT, "
+        "MATH-500-TR 4-shot `math_fewshot` (`answer_type=expr`, `math-verify` + Türkçe yedek kurallar), "
+        "greedy, `max_new_tokens=512`.",
         "",
         "## 1. Ana Baseline Tablosu (`repetition_penalty = 1.0`)",
         "",
         "| Model | Arka uç | GSM8K-TR sub200 | GSM8K-TR tam | MATH-500-TR | Yerli set (50) |",
         "|---|---|---|---|---|---|",
-        f"| Bilge-9B-base (5-shot) | mlx / vllm | {cell('Bilge-9B-base (5-shot)', 'gsm8k_tr_sub200')} | {cell('Bilge-9B-base (5-shot)', 'gsm8k_tr')} | {cell('Bilge-9B-base (5-shot)', 'math500_tr')} | {cell('Bilge-9B-base (5-shot)', 'yerli_tr_mini')} |",
-        f"| KTS-Bilge-9B-Reasoning | mlx / vllm | {cell('KTS-Bilge-9B-Reasoning', 'gsm8k_tr_sub200')} | {cell('KTS-Bilge-9B-Reasoning', 'gsm8k_tr')} | {cell('KTS-Bilge-9B-Reasoning', 'math500_tr')} | {cell('KTS-Bilge-9B-Reasoning', 'yerli_tr_mini')} |",
+        f"| Bilge-9B-base (few-shot) | mlx / vllm | {cell('Bilge-9B-base', 'gsm8k_tr_sub200')} | {cell('Bilge-9B-base', 'gsm8k_tr')} | {cell('Bilge-9B-base', 'math500_tr')} | {cell('Bilge-9B-base', 'yerli_tr_mini')} |",
+        f"| Qwen3-8B-Base (few-shot) | vllm | {cell('Qwen3-8B-Base', 'gsm8k_tr_sub200')} | {cell('Qwen3-8B-Base', 'gsm8k_tr')} | {cell('Qwen3-8B-Base', 'math500_tr')} | {cell('Qwen3-8B-Base', 'yerli_tr_mini')} |",
+        f"| Qwen3.5-9B-Base (few-shot) | vllm | {cell('Qwen3.5-9B-Base', 'gsm8k_tr_sub200')} | {cell('Qwen3.5-9B-Base', 'gsm8k_tr')} | {cell('Qwen3.5-9B-Base', 'math500_tr')} | {cell('Qwen3.5-9B-Base', 'yerli_tr_mini')} |",
+        f"| KTS-Bilge-9B-Reasoning | vllm | {cell('KTS-Bilge-9B-Reasoning', 'gsm8k_tr_sub200')} | {cell('KTS-Bilge-9B-Reasoning', 'gsm8k_tr')} | {cell('KTS-Bilge-9B-Reasoning', 'math500_tr')} | {cell('KTS-Bilge-9B-Reasoning', 'yerli_tr_mini')} |",
         f"| Qwen3-8B (thinking) | vllm | {cell('Qwen3-8B (thinking)', 'gsm8k_tr_sub200')} | {cell('Qwen3-8B (thinking)', 'gsm8k_tr')} | {cell('Qwen3-8B (thinking)', 'math500_tr')} | {cell('Qwen3-8B (thinking)', 'yerli_tr_mini')} |",
-        f"| Qwen3.5-9B | vllm | {cell('Qwen3.5-9B', 'gsm8k_tr_sub200')} | {cell('Qwen3.5-9B', 'gsm8k_tr')} | {cell('Qwen3.5-9B', 'math500_tr')} | {cell('Qwen3.5-9B', 'yerli_tr_mini')} |",
         "",
         "## 2. Koşu Ayrıntıları ve Metrikler",
         "",
-        "| Run ID | Model | Set | rp | n | Doğruluk (`acc`) | Ort. Token | TR Oranı | Çıkarılamayan | Kesilen | Git | Seed |",
-        "|---|---|---|---|---|---|---|---|---|---|---|---|",
+        "| Run ID | Model | Arka uç | Set | rp | n | Doğruluk (`acc`) | Ort. Token | TR Oranı | Çıkarılamayan | Kesilen | Git | Seed |",
+        "|---|---|---|---|---|---|---|---|---|---|---|---|---|",
     ]
 
     for s in summaries:
         m = s.get("metrics") or {}
+        rescore_mark = "*" if s.get("rescored_at") else ""
         lines.append(
-            f"| `{s.get('run_id')}` | {s.get('model_name')} | `{s.get('dataset_name')}` | "
+            f"| `{s.get('run_id')}` | {s.get('model_name')} | `{s.get('backend')}` | `{s.get('dataset_name')}` | "
             f"`{s.get('repetition_penalty')}` | {m.get('num_questions')} | "
-            f"**{_fmt_pct(m.get('acc'))}** | {_fmt_num(m.get('mean_response_tokens'))} | "
+            f"**{_fmt_pct(m.get('acc'))}**{rescore_mark} | {_fmt_num(m.get('mean_response_tokens'))} | "
             f"{_fmt_pct(m.get('mean_tr_ratio'))} | {_fmt_pct(m.get('unextractable_rate'))} | "
             f"{_fmt_pct(m.get('truncated_rate'))} | `{s.get('git_hash')}` | `{s.get('seed')}` |"
         )
+    if any(s.get("rescored_at") for s in summaries):
+        lines.append("")
+        lines.append("*`rescored_at` ile güncellenmiş `answers.py` üzerinden yeniden puanlanan koşular işaretlidir.")
 
-    # Regression comparison section if an rp != 1.0 run exists
+    # Section 3: Cross-backend consistency (Mac MLX vs Kaggle vLLM) & rp=1.1 regression
+    lines.extend(["", "## 3. Arka Uç Tutarlılığı ve Regresyon Testi", ""])
+    if matched_sub200 and matched_sub200.get("matched_count", 0) > 0:
+        n_m = matched_sub200["matched_count"]
+        l_ok = matched_sub200["left_correct"]
+        r_ok = matched_sub200["right_correct"]
+        same = matched_sub200["same_pred"]
+        lines.append(
+            f"- **GSM8K-TR `sub200` aynı {n_m} ID kıyası (Mac MLX 4-bit+8-bit `lm_head` vs Kaggle 2×T4 vLLM `fp16`):** "
+            f"Mac **{l_ok}/{n_m}** ({_fmt_pct(l_ok / n_m)}) · Kaggle **{r_ok}/{n_m}** ({_fmt_pct(r_ok / n_m)}) · "
+            f"aynı final cevap: **{same}/{n_m}** ({_fmt_pct(same / n_m)}). "
+            f"Alt küme (~%62) ile tam set (%70.4) arasındaki fark 4-bit nicemlemeden değil örneklemden kaynaklanmaktadır "
+            f"(aynı {n_m} ID'de Mac {l_ok} / Kaggle {r_ok})."
+        )
+
     reg_runs = [s for s in summaries if abs(float(s.get("repetition_penalty", 1.0)) - 1.0) > 1e-6]
     if reg_runs:
-        lines.extend(["", "## 3. Regresyon Testi (`repetition_penalty = 1.0` vs `1.1`)", ""])
         for reg in reg_runs:
             rm = reg.get("metrics") or {}
             lines.append(
-                f"- `{reg.get('run_id')}` (`rp={reg.get('repetition_penalty')}`, n={rm.get('num_questions')}): "
-                f"**{_fmt_pct(rm.get('acc'))}** (çıkarılamayan: {_fmt_pct(rm.get('unextractable_rate'))}, "
-                f"kesilen: {_fmt_pct(rm.get('truncated_rate'))})"
+                f"- **Regresyon testi (`{reg.get('run_id')}`, `rp={reg.get('repetition_penalty')}`, n={rm.get('num_questions')}):** "
+                f"aynı ilk 50 soruda `rp=1.0` **62.0% (31/50)** → `rp=1.1` **{_fmt_pct(rm.get('acc'))}** "
+                f"(ort. token: {_fmt_num(rm.get('mean_response_tokens'))}, kesilen: {_fmt_pct(rm.get('truncated_rate'))})."
             )
 
-    # Category breakdown for yerli_tr_mini if present
+    # Section 4: MATH-500-TR Level & Subject breakdowns
+    for s in summaries:
+        m = s.get("metrics") or {}
+        by_level = m.get("by_level")
+        by_subject = m.get("by_subject")
+        if by_level or by_subject:
+            lines.extend([
+                "",
+                f"## 4. MATH-500-TR Seviye ve Konu Kırılımı (`{s.get('run_id')}`)",
+                "",
+                f"> Toplam: **{_fmt_pct(m.get('acc'))}** (n={m.get('num_questions')}), "
+                f"kesilme oranı (`max_new_tokens={s.get('max_new_tokens', 512)}`): **{_fmt_pct(m.get('truncated_rate'))}**, "
+                f"çıkarılamayan: {_fmt_pct(m.get('unextractable_rate'))}, TR oranı: {_fmt_pct(m.get('mean_tr_ratio'))}.",
+            ])
+            if by_level:
+                lines.extend([
+                    "",
+                    "### Seviye Bazında (Level 1–5)",
+                    "",
+                    "| Seviye | Soru | Doğru | Doğruluk |",
+                    "|---|---|---|---|",
+                ])
+                for lvl, stats in sorted(by_level.items(), key=lambda kv: str(kv[0])):
+                    lines.append(
+                        f"| Level {lvl} | {stats['n']} | {stats['correct']} | {_fmt_pct(stats['acc'])} |"
+                    )
+            if by_subject:
+                lines.extend([
+                    "",
+                    "### Konu Bazında (Subject)",
+                    "",
+                    "| Konu | Soru | Doğru | Doğruluk |",
+                    "|---|---|---|---|",
+                ])
+                for subj, stats in sorted(
+                    by_subject.items(), key=lambda kv: (-kv[1]["acc"], kv[0])
+                ):
+                    lines.append(
+                        f"| {subj} | {stats['n']} | {stats['correct']} | {_fmt_pct(stats['acc'])} |"
+                    )
+
+    # Section 5: Yerli Türkçe Mini Set category breakdown
     for s in summaries:
         by_cat = (s.get("metrics") or {}).get("by_category")
         if by_cat:
             lines.extend([
                 "",
-                f"## 4. Yerli Türkçe Mini Set Kategori Dağılımı (`{s.get('run_id')}`)",
+                f"## 5. Yerli Türkçe Mini Set Kategori Dağılımı (`{s.get('run_id')}`)",
                 "",
                 "| Kategori | Soru | Doğru | Doğruluk |",
                 "|---|---|---|---|",

@@ -81,6 +81,7 @@ def run_evaluation(
     if chunk_size <= 0:
         raise ValueError(f"chunk_size must be positive, got {chunk_size}")
     cfg_answer_type = cfg.get("answer_type")
+    chat_template = cfg.get("chat_template")
     system_prompt = cfg.get("system_prompt")
     enable_thinking = bool(cfg.get("enable_thinking", prompt_mode == "chat_think"))
     k_values = tuple(int(k) for k in cfg.get("k_values", [1]))
@@ -151,6 +152,8 @@ def run_evaluation(
                         mode=prompt_mode,
                         system_prompt=system_prompt,
                         enable_thinking=enable_thinking,
+                        chat_template=chat_template,
+                        tokenizer=getattr(backend, "tokenizer", None),
                     )
                     for _, row in chunk
                 ]
@@ -191,6 +194,8 @@ def run_evaluation(
                         "answer_type": answer_type,
                         "category": row.get("category"),
                         "steps": row.get("steps"),
+                        "level": row.get("level"),
+                        "subject": row.get("subject"),
                         "samples": samples,
                     }
                     out_fh.write(json.dumps(rec, ensure_ascii=False) + "\n")
@@ -225,6 +230,8 @@ def run_evaluation(
                     mode=prompt_mode,
                     system_prompt=system_prompt,
                     enable_thinking=enable_thinking,
+                    chat_template=chat_template,
+                    tokenizer=getattr(backend, "tokenizer", None),
                 )
                 answer_type = cfg_answer_type or row.get("answer_type")
                 gold = str(row["gold"])
@@ -262,6 +269,8 @@ def run_evaluation(
                     "answer_type": answer_type,
                     "category": row.get("category"),
                     "steps": row.get("steps"),
+                    "level": row.get("level"),
+                    "subject": row.get("subject"),
                     "samples": samples,
                 }
                 out_fh.write(json.dumps(rec, ensure_ascii=False) + "\n")

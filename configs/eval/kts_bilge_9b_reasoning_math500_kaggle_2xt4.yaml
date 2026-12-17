@@ -1,0 +1,26 @@
+run_id: "kts_bilge9b_reasoning_math500_kaggle_2xt4_rp10"
+model_name: "KTS-Bilge-9B-Reasoning"
+model_path: "AlperKTS/KTS-Bilge-9B-Reasoning"
+backend: "vllm"
+backend_kwargs:
+  dtype: "half"
+  tensor_parallel_size: 2
+  max_model_len: 8192
+  gpu_memory_utilization: 0.90
+  generation_config: "vllm"
+dataset_name: "math500_tr"
+dataset_path: "data/eval/math500_tr.jsonl"
+prompt_mode: "chat_think"
+chat_template: "model"
+enable_thinking: true
+answer_type: "expr"
+add_bos: false
+chunk_size: 64
+temperature: 0.6
+top_p: 0.95
+max_new_tokens: 4096
+repetition_penalty: 1.0
+num_samples: 1
+k_values: [1]
+seed: 0
+output_root: "outputs/eval"

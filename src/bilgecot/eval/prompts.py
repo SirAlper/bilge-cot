@@ -120,6 +120,7 @@ MATH_FEWSHOT_EXAMPLES: list[dict[str, str]] = [
 
 DEFAULT_BASE_STOP_SEQUENCES: list[str] = ["\nSoru:", "\n\nSoru:", "<|im_end|>"]
 DEFAULT_CHAT_STOP_SEQUENCES: list[str] = ["<|im_end|>"]
+CHAT_THINK_ANSWER_SUFFIX: str = "Son cevabı 'Cevap: <cevap>' biçiminde yaz."
 
 
 def build_base_fewshot_prompt(
@@ -168,8 +169,34 @@ def build_chat_think_prompt(
     *,
     system_prompt: str | None = None,
     enable_thinking: bool = True,
+    chat_template: str | None = None,
+    tokenizer: Any | None = None,
 ) -> str:
-    """Format a zero-shot ChatML prompt for a thinking / SFT model."""
+    """Format a zero-shot ChatML prompt for a thinking / SFT model.
+
+    When `chat_template == "model"`, uses `tokenizer.apply_chat_template(...)`
+    with `add_generation_prompt=True` and `enable_thinking=enable_thinking`,
+    appending the Turkish answer-format instruction to the user message.
+    """
+    if chat_template == "model":
+        if tokenizer is None or not hasattr(tokenizer, "apply_chat_template"):
+            raise ValueError(
+                "chat_template='model' requires a tokenizer with apply_chat_template()."
+            )
+        user_content = f"{question.strip()}\n\n{CHAT_THINK_ANSWER_SUFFIX}"
+        messages: list[dict[str, str]] = []
+        if system_prompt:
+            messages.append({"role": "system", "content": system_prompt.strip()})
+        messages.append({"role": "user", "content": user_content})
+        return str(
+            tokenizer.apply_chat_template(
+                messages,
+                tokenize=False,
+                add_generation_prompt=True,
+                enable_thinking=enable_thinking,
+            )
+        )
+
     blocks: list[str] = []
     if system_prompt:
         blocks.append(f"<|im_start|>system\n{system_prompt.strip()}<|im_end|>\n")
@@ -188,6 +215,8 @@ def build_prompt(
     system_prompt: str | None = None,
     enable_thinking: bool = True,
     examples: list[dict[str, str]] | None = None,
+    chat_template: str | None = None,
+    tokenizer: Any | None = None,
 ) -> str:
     """Build a prompt according to protocol mode (`base_fewshot`, `math_fewshot`, or `chat_think`)."""
     if mode == "base_fewshot":
@@ -199,6 +228,8 @@ def build_prompt(
             question,
             system_prompt=system_prompt,
             enable_thinking=enable_thinking,
+            chat_template=chat_template,
+            tokenizer=tokenizer,
         )
     raise ValueError(f"Unsupported prompt mode: {mode!r}")
 

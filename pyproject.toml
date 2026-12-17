@@ -3,11 +3,10 @@ name = "bilge-cot"
 version = "0.1.0"
 description = "Bilge-9B-base için Türkçe doğrulanmış long-CoT cold-start veri seti ve SFT hattı"
 readme = "README.md"
-requires-python = ">=3.11,<3.13"
+requires-python = ">=3.11,<3.14"
 dependencies = [
     "mlx-lm; sys_platform == 'darwin' and platform_machine == 'arm64'",
     "transformers>=5",
-    "datasets",
     "huggingface_hub",
     "sentence-transformers",
     "datasketch",

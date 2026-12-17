@@ -165,12 +165,98 @@ def parse_turkish_words_number(text: str) -> float | None:
     return None
 
 
+_TR_EN_TEXT_MAP: dict[str, str] = {
+    "doğu": "east",
+    "east": "east",
+    "batı": "west",
+    "west": "west",
+    "kuzey": "north",
+    "north": "north",
+    "güney": "south",
+    "south": "south",
+    "elips": "ellipse",
+    "ellipse": "ellipse",
+    "çember": "circle",
+    "circle": "circle",
+    "parabol": "parabola",
+    "parabola": "parabola",
+    "hiperbol": "hyperbola",
+    "hyperbola": "hyperbola",
+}
+
+_PAREN_CHOICE_RE = re.compile(r"^\(\s*([A-Ea-e])\s*\)(?:\s+.*)?$")
+_NUMBER_WITH_AREA_UNIT_RE = re.compile(
+    r"(?i)^\s*(-?\d+(?:[.,]\d+)?)\s+"
+    r"(?:cm|mm|km|m|kg|gr|g|tl|lira|metre|birim|derece)\s*(?:\^\s*[23])?\s*$"
+)
+_STANDALONE_TR_DECIMAL_RE = re.compile(r"^\s*(-?\d+(?:\.\d{3})*),(\d+)\s*$")
+
+
 def _strip_latex_wrappers(raw: str) -> str:
     s = raw.strip()
     s = s.replace("\\$", "$").replace("\\%", "%")
     s = re.sub(r"^\$+|\$+$", "", s).strip()
-    s = re.sub(r"^\\text\{([^{}]*)\}$", r"\1", s).strip()
+    for _ in range(3):
+        m = re.fullmatch(r"\\(?:text|mathrm|textbf|textit)\{([^{}]*)\}", s)
+        if not m:
+            break
+        s = m.group(1).strip()
     return s
+
+
+_PERCENT_NUM_RE = re.compile(r"^\s*(?:%\s*(-?\d+(?:[.,]\d+)?)|(-?\d+(?:[.,]\d+)?)\s*%)\s*$")
+
+
+def _normalize_expr_text(raw: str) -> str:
+    """Normalize expr strings before math-verify / sympy: ∞->\\infty, %, thousands, Turkish decimal/ve, units."""
+    s = _strip_latex_wrappers(raw)
+    s = s.replace("∞", r"\infty")
+    # Strip leading/trailing % on standalone numeric percentage ("%10" -> "10")
+    m_pct = _PERCENT_NUM_RE.match(s)
+    if m_pct:
+        s = (m_pct.group(1) or m_pct.group(2) or s).strip()
+    # Turkish conjunction between bare items ("3 ve 5" -> "3, 5")
+    if not any(ch in s for ch in "()[]{}"):
+        s = re.sub(r"(?i)\s+ve\s+", ", ", s)
+    # English comma-thousands without spaces ("58,500" -> "58500"; never touches "1, -2" or "-2,1")
+    if _EN_COMMA_THOUSANDS_RE.match(s):
+        s = s.replace(",", "")
+    # Turkish dot-thousands ("1.250" -> "1250"; never touches "326.5" or "4.67")
+    if _TR_DOT_THOUSANDS_RE.match(s):
+        s = s.replace(".", "")
+    # Convert standalone Turkish decimal "326,5" or "1.234,5" -> "326.5" / "1234.5"
+    # (never touches tuples/intervals like "(3/5, 8/3)" or lists like "1, -2")
+    m_dec = _STANDALONE_TR_DECIMAL_RE.match(s)
+    if m_dec:
+        int_part = m_dec.group(1).replace(".", "")
+        s = f"{int_part}.{m_dec.group(2)}"
+    # Strip trailing unit from simple "<number> <unit>" like "9 cm^2" -> "9"
+    m_unit = _NUMBER_WITH_AREA_UNIT_RE.match(s)
+    if m_unit:
+        s = m_unit.group(1).replace(",", ".")
+    return s
+
+
+def _bare_comma_list_parts(s: str) -> list[str] | None:
+    """Split a bare (unparenthesized) comma-separated answer list like '1, -2'."""
+    if "," not in s or any(ch in s for ch in "()[]{}"):
+        return None
+    parts = [p.strip() for p in s.split(",") if p.strip()]
+    return parts if len(parts) >= 2 else None
+
+
+def _extract_paren_choice(raw: str) -> str | None:
+    """Extract choice letter from '(C) Düzlem', '(C)', '\\text{(C)}'."""
+    s = _strip_latex_wrappers(raw).strip()
+    m = _PAREN_CHOICE_RE.match(s)
+    if m:
+        return m.group(1).upper()
+    return None
+
+
+def _canonical_tr_en_word(raw: str) -> str | None:
+    s = _turkish_lower(_strip_latex_wrappers(raw)).strip(" .!?;:")
+    return _TR_EN_TEXT_MAP.get(s)
 
 
 def normalize_number(raw: str, *, answer_type: str | None = None) -> float | None:
@@ -594,28 +680,69 @@ def _wrap_latex_dollar(s: str) -> str:
     return f"${stripped}$"
 
 
-def _math_verify_equal(pred: str, gold: str) -> bool:
-    """Use `math-verify` for symbolic/LaTeX equivalence (falls back cleanly if unavailable)."""
+def _math_verify_equal(pred: str, gold: str) -> bool | None:
+    """Use `math-verify` for symbolic/LaTeX equivalence.
+
+    Runs $-wrapped LaTeX pass FIRST; falls back to raw-text pass ONLY when
+    $-wrapped fails to parse AND neither pred nor gold contains '\\'.
+    Returns True/False if parsed, or None if unavailable/unparseable.
+    """
     try:
         from math_verify import parse, verify
     except Exception:
-        return False
+        return None
+
+    # Bare unordered comma lists ("1, -2" vs "-2,1", "3 ve 5" vs "3, 5"):
+    # Check BEFORE Turkish-decimal normalization converts "-2,1" into "-2.1" when the
+    # counterpart ("1, -2") is clearly a comma/ve list.
+    p_raw_list = re.sub(r"(?i)\s+ve\s+", ", ", _strip_latex_wrappers(pred))
+    g_raw_list = re.sub(r"(?i)\s+ve\s+", ", ", _strip_latex_wrappers(gold))
+    p_parts = _bare_comma_list_parts(p_raw_list)
+    g_parts = _bare_comma_list_parts(g_raw_list)
+    if (
+        p_parts is not None
+        and g_parts is not None
+        and not _EN_COMMA_THOUSANDS_RE.match(p_raw_list)
+        and not _EN_COMMA_THOUSANDS_RE.match(g_raw_list)
+        and (
+            ", " in p_raw_list
+            or ", " in g_raw_list
+            or len(p_parts) >= 3
+            or len(g_parts) >= 3
+        )
+    ):
+        if len(p_parts) != len(g_parts):
+            return False
+        remaining = list(g_parts)
+        for pp in p_parts:
+            matched_idx = None
+            for idx, gp in enumerate(remaining):
+                if answers_equal(pp, gp, answer_type="expr"):
+                    matched_idx = idx
+                    break
+            if matched_idx is None:
+                return False
+            remaining.pop(matched_idx)
+        return True
+
+    p_norm = _normalize_expr_text(pred)
+    g_norm = _normalize_expr_text(gold)
 
     try:
-        # Pass 1: raw text (handles units like "9 cm^2" -> 9 and "x = 5" -> 5)
-        g_raw = parse(gold)
-        p_raw = parse(pred)
-        if g_raw and p_raw and verify(g_raw, p_raw):
-            return True
+        g_tex = parse(_wrap_latex_dollar(g_norm))
+        p_tex = parse(_wrap_latex_dollar(p_norm))
+        if g_tex and p_tex:
+            return bool(verify(g_tex, p_tex))
 
-        # Pass 2: $-wrapped LaTeX (handles \sqrt{117} == 3\sqrt{13}, \frac, \pi, tuples)
-        g_tex = parse(_wrap_latex_dollar(gold))
-        p_tex = parse(_wrap_latex_dollar(pred))
-        if g_tex and p_tex and verify(g_tex, p_tex):
-            return True
+        # Raw-text pass ONLY if $-wrapped failed AND neither pred nor gold contains '\'
+        if "\\" not in pred and "\\" not in gold and "\\" not in p_norm and "\\" not in g_norm:
+            g_raw = parse(g_norm)
+            p_raw = parse(p_norm)
+            if g_raw and p_raw:
+                return bool(verify(g_raw, p_raw))
     except Exception:
-        return False
-    return False
+        return None
+    return None
 
 
 def answers_equal(
@@ -647,9 +774,30 @@ def answers_equal(
         g_t = _normalize_time(gold_s)
         return p_t is not None and g_t is not None and p_t == g_t
 
-    # 2B. Symbolic / LaTeX expressions: prefer math-verify, fallback to rules below
-    if answer_type == "expr" and _math_verify_equal(pred_s, gold_s):
-        return True
+    # 2B. Choice answers inside expr sets (e.g. "(C) Düzlem" == "\text{(C)}")
+    if answer_type == "expr":
+        p_pc = _extract_paren_choice(pred_s)
+        g_pc = _extract_paren_choice(gold_s)
+        if p_pc is not None and g_pc is not None:
+            return p_pc == g_pc
+        if g_pc is not None and re.fullmatch(r"[A-Ea-e]", _strip_latex_wrappers(pred_s)):
+            return _strip_latex_wrappers(pred_s).upper() == g_pc
+        if p_pc is not None and re.fullmatch(r"[A-Ea-e]", _strip_latex_wrappers(gold_s)):
+            return p_pc == _strip_latex_wrappers(gold_s).upper()
+
+        # 2C. Small TR <-> EN canonical text mapping (directions & conic sections)
+        p_word = _canonical_tr_en_word(pred_s)
+        g_word = _canonical_tr_en_word(gold_s)
+        if p_word is not None and g_word is not None:
+            return p_word == g_word
+
+        # 2D. Symbolic / LaTeX expressions via math-verify ($-wrapped first)
+        mv = _math_verify_equal(pred_s, gold_s)
+        if mv is True:
+            return True
+        if mv is False:
+            # math-verify parsed both sides in LaTeX and proved non-equivalence
+            return False
 
     # 3. Exact fraction check when both are integer fractions
     p_frac = _try_exact_fraction(pred_s)

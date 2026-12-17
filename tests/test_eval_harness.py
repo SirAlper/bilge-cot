@@ -623,3 +623,89 @@ def test_run_evaluation_resume_recovers_from_truncated_last_line(tmp_path: Path)
     assert [r["id"] for r in reloaded] == ["q1", "q2", "q3"]
 
 
+def test_chat_think_model_template_uses_apply_chat_template_and_suffix(tmp_path: Path) -> None:
+    calls: list[dict] = []
+
+    class _ChatTokenizer:
+        def apply_chat_template(
+            self,
+            messages: list[dict[str, str]],
+            *,
+            tokenize: bool = False,
+            add_generation_prompt: bool = True,
+            enable_thinking: bool = True,
+        ) -> str:
+            calls.append(
+                {
+                    "messages": messages,
+                    "tokenize": tokenize,
+                    "add_generation_prompt": add_generation_prompt,
+                    "enable_thinking": enable_thinking,
+                }
+            )
+            user_msg = messages[-1]["content"]
+            eff = "#reasoning_effort=medium" if enable_thinking else ""
+            return (
+                f"<|im_start|>system\n{eff}<|im_end|>\n"
+                f"<|im_start|>user\n{user_msg}<|im_end|>\n"
+                "<|im_start|>assistant\n<think>\n"
+            )
+
+    tok = _ChatTokenizer()
+    rendered = build_prompt(
+        "Bir kutuda 12 kalem var.",
+        mode="chat_think",
+        enable_thinking=True,
+        chat_template="model",
+        tokenizer=tok,
+    )
+    assert len(calls) == 1
+    assert calls[0]["tokenize"] is False
+    assert calls[0]["add_generation_prompt"] is True
+    assert calls[0]["enable_thinking"] is True
+    assert "Son cevabı 'Cevap: <cevap>' biçiminde yaz." in calls[0]["messages"][-1]["content"]
+    assert "#reasoning_effort=medium" in rendered
+    assert rendered.endswith("<|im_start|>assistant\n<think>\n")
+
+    # End-to-end via run_evaluation with chat_template="model"
+    eval_file = tmp_path / "kts_mini.jsonl"
+    eval_file.write_text(
+        json.dumps({"id": "k1", "question": "3 + 4 kaçtır?", "gold": "7", "answer_type": "int"})
+        + "\n",
+        encoding="utf-8",
+    )
+    backend = MockBackend(["3+4=7 olur.\n</think>\n\nCevap: 7"], supports_batch=True)
+    backend.tokenizer = tok
+    cfg = {
+        "run_id": "kts_template_test",
+        "dataset_path": str(eval_file),
+        "dataset_name": "kts_mini",
+        "model_name": "KTS-Bilge-9B-Reasoning",
+        "backend": "mock",
+        "prompt_mode": "chat_think",
+        "chat_template": "model",
+        "enable_thinking": True,
+        "add_bos": False,
+        "max_new_tokens": 4096,
+        "temperature": 0.6,
+        "top_p": 0.95,
+        "repetition_penalty": 1.0,
+        "seed": 0,
+        "num_samples": 1,
+        "output_root": str(tmp_path / "outputs"),
+    }
+    summary = run_evaluation(cfg, backend_override=backend)
+    assert summary["metrics"]["acc"] == pytest.approx(1.0)
+    assert len(calls) == 2
+
+    # Verify both KTS YAML configs enable chat_template="model"
+    for p in (
+        Path("configs/eval/kts_bilge_9b_reasoning_gsm8k_kaggle_2xt4.yaml"),
+        Path("configs/eval/kts_bilge_9b_reasoning_math500_kaggle_2xt4.yaml"),
+    ):
+        kts_cfg = load_eval_config(p)
+        assert kts_cfg["prompt_mode"] == "chat_think"
+        assert kts_cfg["chat_template"] == "model"
+        assert int(kts_cfg["max_new_tokens"]) == 4096
+
+

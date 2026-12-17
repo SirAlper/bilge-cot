@@ -85,6 +85,8 @@ def compute_eval_metrics(
 
     by_category: dict[str, list[bool]] = defaultdict(list)
     by_steps: dict[str, list[bool]] = defaultdict(list)
+    by_level: dict[str, list[bool]] = defaultdict(list)
+    by_subject: dict[str, list[bool]] = defaultdict(list)
 
     for rec in records:
         samples = rec.get("samples") or []
@@ -100,6 +102,10 @@ def compute_eval_metrics(
             by_category[str(rec["category"])].append(is_first_ok)
         if rec.get("steps") is not None:
             by_steps[str(rec["steps"])].append(is_first_ok)
+        if rec.get("level") is not None:
+            by_level[str(rec["level"])].append(is_first_ok)
+        if rec.get("subject"):
+            by_subject[str(rec["subject"])].append(is_first_ok)
 
         for k in k_values:
             if n >= k:
@@ -182,6 +188,24 @@ def compute_eval_metrics(
                 "acc": sum(1 for v in vals if v) / len(vals),
             }
             for step, vals in sorted(by_steps.items())
+        }
+    if by_level:
+        result["by_level"] = {
+            lvl: {
+                "n": len(vals),
+                "correct": sum(1 for v in vals if v),
+                "acc": sum(1 for v in vals if v) / len(vals),
+            }
+            for lvl, vals in sorted(by_level.items())
+        }
+    if by_subject:
+        result["by_subject"] = {
+            subj: {
+                "n": len(vals),
+                "correct": sum(1 for v in vals if v),
+                "acc": sum(1 for v in vals if v) / len(vals),
+            }
+            for subj, vals in sorted(by_subject.items())
         }
 
     return result

@@ -1,0 +1,23 @@
+run_id: "qwen3_8b_base_gsm8k_full_kaggle_2xt4_rp10"
+model_name: "Qwen3-8B-Base (5-shot)"
+model_path: "Qwen/Qwen3-8B-Base"
+backend: "vllm"
+backend_kwargs:
+  dtype: "half"
+  tensor_parallel_size: 2
+  max_model_len: 4096
+  gpu_memory_utilization: 0.90
+  generation_config: "vllm"
+dataset_name: "gsm8k_tr"
+dataset_path: "data/eval/gsm8k_tr.jsonl"
+prompt_mode: "base_fewshot"
+add_bos: true
+chunk_size: 128
+temperature: 0.0
+top_p: 1.0
+max_new_tokens: 512
+repetition_penalty: 1.0
+num_samples: 1
+k_values: [1]
+seed: 0
+output_root: "outputs/eval"
