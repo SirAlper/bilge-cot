@@ -189,6 +189,13 @@ def test_extract_empty_or_unextractable_returns_none() -> None:
         ("Cevap: 68 / 3 = 22.67 (yaklaşık olarak)", "22.67", "22.67"),
         ("Cevap: (yaklaşık) 42", "42", "42"),
         ("Yanıt: toplam 18 kalem kalır", "18", "18"),
+        (r"Sonuç olarak \boxed{Cevap: 126}", "126", "126"),
+        ("Çözüm bitti.\nCevap: Cevap: 126", "126", "126"),
+        ("Hesap tamam.\nCevap: 83**", "83", "83"),
+        ("Adım 1: **Cevap:** **126**.", "126", "126"),
+        ("Toplam süre 9 × 4 = 36 saat.\n\nCevap: <cevap>", "36", "36"),
+        ("Önce 9 × 4 = 36 saat (24 saatten fazla).\n\nCevap: <cevap>", "36", "36"),
+        (r"Bulunan değer \boxed{42}." + "\n\nCevap: <cevap>", "42", "42"),
     ],
 )
 def test_extract_marker_line_falls_back_to_first_number(
@@ -197,6 +204,18 @@ def test_extract_marker_line_falls_back_to_first_number(
     pred = extract_answer(text)
     assert pred == expected_extracted
     assert answers_equal(pred, gold) is True
+
+
+def test_extract_expr_preserves_closed_intervals_and_factorials() -> None:
+    pred_interval = extract_answer("Sonuç:\nCevap: [-2, 7]", answer_type="expr")
+    assert pred_interval == "[-2, 7]"
+    assert answers_equal(pred_interval, r"x \in [-2,7]", answer_type="expr") is True
+
+    assert extract_answer(r"Çözüm: \boxed{[1,3]}", answer_type="expr") == "[1,3]"
+    assert extract_answer(r"Toplam \boxed{5!}", answer_type="expr") == "5!"
+    assert answers_equal("5!", "120", answer_type="expr") is True
+    # <cevap> placeholder must remain invalid
+    assert extract_answer("Cevap: <cevap>", answer_type="expr") is None
 
 
 # ---------------------------------------------------------------------------

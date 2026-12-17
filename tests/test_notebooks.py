@@ -63,7 +63,10 @@ def test_kaggle_eval_notebook_structure_and_rules() -> None:
     assert "ONLY_MODELS = []" in code_source
     assert "except subprocess.CalledProcessError" in code_source
     assert "BAŞARISIZ:" in code_source
-    assert "stderr=subprocess.PIPE" in code_source
+    assert "subprocess.Popen" in code_source
+    assert "subprocess.log" in code_source
+    assert "sys.stderr.write(line)" in code_source
+    assert "log_fh.write(line)" in code_source
     assert "max_lines=60" in code_source
     assert "finally:" in code_source
     assert "sync_outputs_to_working()" in code_source
@@ -83,13 +86,12 @@ def test_kaggle_eval_notebook_structure_and_rules() -> None:
     for item in ref_data["items"]:
         assert "id" in item and "pred" in item and "gold" in item
 
-    # MODELS list includes comparison configs
+    # MODELS list includes comparison configs (qwen35_9b_base excluded by default; config kept on disk)
     assert "MODELS = [" in all_source
+    assert "qwen35_9b_base" not in code_source
     for cfg_name in (
         "qwen3_8b_base_gsm8k_kaggle_2xt4.yaml",
         "qwen3_8b_base_math500_kaggle_2xt4.yaml",
-        "qwen35_9b_base_gsm8k_kaggle_2xt4.yaml",
-        "qwen35_9b_base_math500_kaggle_2xt4.yaml",
         "kts_bilge_9b_reasoning_gsm8k_kaggle_2xt4.yaml",
         "kts_bilge_9b_reasoning_math500_kaggle_2xt4.yaml",
     ):

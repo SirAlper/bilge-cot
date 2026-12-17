@@ -41,6 +41,33 @@ def extract_think_segment(text: str) -> tuple[str, bool]:
     return "", False
 
 
+def is_looping_generation(
+    text: str,
+    finish_reason: str | None,
+    *,
+    window: int = 3000,
+    chunk_sizes: tuple[int, ...] = (60, 120, 200),
+    min_repeats: int = 3,
+) -> bool:
+    """Detect degenerate repetition loops in length-truncated generations.
+
+    Returns True iff `finish_reason == "length"` and in the last `window` chars
+    the trailing 60-, 120-, or 200-char slice appears at least `min_repeats` times.
+    """
+    if finish_reason != "length" or not text:
+        return False
+    tail = text[-window:]
+    for k in chunk_sizes:
+        if len(tail) < k:
+            continue
+        suffix = tail[-k:]
+        if not suffix.strip():
+            continue
+        if tail.count(suffix) >= min_repeats:
+            return True
+    return False
+
+
 def _count_tokens(text: str, tokenizer: Any | None = None) -> int:
     if not text:
         return 0
@@ -79,6 +106,7 @@ def compute_eval_metrics(
     unclosed_think_count = 0
     unextractable_count = 0
     truncated_count = 0
+    loop_count = 0
 
     pass_k_sums: dict[int, float] = {k: 0.0 for k in k_values}
     pass_k_counts: dict[int, int] = {k: 0 for k in k_values}
@@ -134,6 +162,8 @@ def compute_eval_metrics(
                 unextractable_count += 1
             if s.get("finish_reason") == "length":
                 truncated_count += 1
+            if is_looping_generation(text, s.get("finish_reason")):
+                loop_count += 1
 
             if compute_tr_ratio:
                 tr_target = think_body if think_body else text
@@ -164,6 +194,9 @@ def compute_eval_metrics(
         ),
         "truncated_rate": (
             truncated_count / total_samples if total_samples else 0.0
+        ),
+        "loop_rate": (
+            loop_count / total_samples if total_samples else 0.0
         ),
     }
 

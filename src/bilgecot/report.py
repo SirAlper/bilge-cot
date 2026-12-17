@@ -57,38 +57,49 @@ def render_baseline_markdown(
             dname = str(s.get("dataset_name", ""))
             by_key[(mkey, dname)] = s
 
-    def cell(model: str, ds: str) -> str:
+    def cell(model: str, ds: str, *, default_text: str = "_bulut / bekliyor_") -> str:
         s = by_key.get((model, ds))
         if not s:
-            return "_bulut / bekliyor_"
+            return default_text
         m = s.get("metrics") or {}
         n = m.get("num_questions", 0)
-        trunc = m.get("truncated_rate")
-        trunc_note = f", kesilen {_fmt_pct(trunc)}" if trunc and trunc >= 0.05 else ""
-        return f"**{_fmt_pct(m.get('acc'))}** (n={n}{trunc_note})"
+        return f"**{_fmt_pct(m.get('acc'))}** (n={n})"
+
+    def pair_metric_cell(model: str, field: str, *, default_text: str = "—") -> str:
+        s_gsm = by_key.get((model, "gsm8k_tr"))
+        s_math = by_key.get((model, "math500_tr"))
+        parts: list[str] = []
+        if s_gsm and (s_gsm.get("metrics") or {}).get(field) is not None:
+            parts.append(f"GSM {_fmt_pct(s_gsm['metrics'][field])}")
+        if s_math and (s_math.get("metrics") or {}).get(field) is not None:
+            parts.append(f"MATH {_fmt_pct(s_math['metrics'][field])}")
+        return " / ".join(parts) if parts else default_text
+
+    qwen35_placeholder = "atlandı (Kaggle T4 + vLLM 0.35'te açılamadı)"
+    qwen3_think_placeholder = "ölçülmedi"
 
     lines: list[str] = [
         "# Baseline Değerlendirme Raporu (`reports/baseline.md`)",
         "",
         "> Protokol: `transformers>=5`, `repetition_penalty=1.0` (regresyon testi hariç), "
-        "`generation_config=\"vllm\"`, BOS ekli (`add_bos=True`). GSM8K-TR & yerli set 5-shot Türkçe CoT, "
-        "MATH-500-TR 4-shot `math_fewshot` (`answer_type=expr`, `math-verify` + Türkçe yedek kurallar), "
-        "greedy, `max_new_tokens=512`.",
+        "`generation_config=\"vllm\"`, BOS ekli (`add_bos=True`, base modellerde). GSM8K-TR & yerli set 5-shot Türkçe CoT, "
+        "MATH-500-TR 4-shot `math_fewshot` (`answer_type=expr`, `math-verify` + Türkçe yedek kurallar), greedy, `max_new_tokens=512`. "
+        "Düşünen modeller (`KTS-Bilge-9B-Reasoning`): zero-shot `chat_think` (`chat_template=model`), `temp=0.6`, `top_p=0.95`, `max_new_tokens=4096`.",
         "",
         "## 1. Ana Baseline Tablosu (`repetition_penalty = 1.0`)",
         "",
-        "| Model | Arka uç | GSM8K-TR sub200 | GSM8K-TR tam | MATH-500-TR | Yerli set (50) |",
-        "|---|---|---|---|---|---|",
-        f"| Bilge-9B-base (few-shot) | mlx / vllm | {cell('Bilge-9B-base', 'gsm8k_tr_sub200')} | {cell('Bilge-9B-base', 'gsm8k_tr')} | {cell('Bilge-9B-base', 'math500_tr')} | {cell('Bilge-9B-base', 'yerli_tr_mini')} |",
-        f"| Qwen3-8B-Base (few-shot) | vllm | {cell('Qwen3-8B-Base', 'gsm8k_tr_sub200')} | {cell('Qwen3-8B-Base', 'gsm8k_tr')} | {cell('Qwen3-8B-Base', 'math500_tr')} | {cell('Qwen3-8B-Base', 'yerli_tr_mini')} |",
-        f"| Qwen3.5-9B-Base (few-shot) | vllm | {cell('Qwen3.5-9B-Base', 'gsm8k_tr_sub200')} | {cell('Qwen3.5-9B-Base', 'gsm8k_tr')} | {cell('Qwen3.5-9B-Base', 'math500_tr')} | {cell('Qwen3.5-9B-Base', 'yerli_tr_mini')} |",
-        f"| KTS-Bilge-9B-Reasoning | vllm | {cell('KTS-Bilge-9B-Reasoning', 'gsm8k_tr_sub200')} | {cell('KTS-Bilge-9B-Reasoning', 'gsm8k_tr')} | {cell('KTS-Bilge-9B-Reasoning', 'math500_tr')} | {cell('KTS-Bilge-9B-Reasoning', 'yerli_tr_mini')} |",
-        f"| Qwen3-8B (thinking) | vllm | {cell('Qwen3-8B (thinking)', 'gsm8k_tr_sub200')} | {cell('Qwen3-8B (thinking)', 'gsm8k_tr')} | {cell('Qwen3-8B (thinking)', 'math500_tr')} | {cell('Qwen3-8B (thinking)', 'yerli_tr_mini')} |",
+        "| Model | Arka uç | GSM8K-TR sub200 | GSM8K-TR tam | MATH-500-TR | Yerli set (50) | Kesilen | Loop (`loop_rate`) |",
+        "|---|---|---|---|---|---|---|---|",
+        f"| Bilge-9B-base (few-shot) | mlx / vllm | {cell('Bilge-9B-base', 'gsm8k_tr_sub200')} | {cell('Bilge-9B-base', 'gsm8k_tr')} | {cell('Bilge-9B-base', 'math500_tr')} | {cell('Bilge-9B-base', 'yerli_tr_mini')} | {pair_metric_cell('Bilge-9B-base', 'truncated_rate')} | {pair_metric_cell('Bilge-9B-base', 'loop_rate')} |",
+        f"| Qwen3-8B-Base (few-shot) | vllm | {cell('Qwen3-8B-Base', 'gsm8k_tr_sub200')} | {cell('Qwen3-8B-Base', 'gsm8k_tr')} | {cell('Qwen3-8B-Base', 'math500_tr')} | {cell('Qwen3-8B-Base', 'yerli_tr_mini')} | {pair_metric_cell('Qwen3-8B-Base', 'truncated_rate')} | {pair_metric_cell('Qwen3-8B-Base', 'loop_rate')} |",
+        f"| Qwen3.5-9B-Base (few-shot) | vllm | {cell('Qwen3.5-9B-Base', 'gsm8k_tr_sub200', default_text=qwen35_placeholder)} | {cell('Qwen3.5-9B-Base', 'gsm8k_tr', default_text=qwen35_placeholder)} | {cell('Qwen3.5-9B-Base', 'math500_tr', default_text=qwen35_placeholder)} | {cell('Qwen3.5-9B-Base', 'yerli_tr_mini', default_text=qwen35_placeholder)} | {pair_metric_cell('Qwen3.5-9B-Base', 'truncated_rate')} | {pair_metric_cell('Qwen3.5-9B-Base', 'loop_rate')} |",
+        f"| KTS-Bilge-9B-Reasoning | vllm | {cell('KTS-Bilge-9B-Reasoning', 'gsm8k_tr_sub200')} | {cell('KTS-Bilge-9B-Reasoning', 'gsm8k_tr')} | {cell('KTS-Bilge-9B-Reasoning', 'math500_tr')} | {cell('KTS-Bilge-9B-Reasoning', 'yerli_tr_mini')} | {pair_metric_cell('KTS-Bilge-9B-Reasoning', 'truncated_rate')} | {pair_metric_cell('KTS-Bilge-9B-Reasoning', 'loop_rate')} |",
+        f"| Qwen3-8B (thinking) | vllm | {cell('Qwen3-8B (thinking)', 'gsm8k_tr_sub200', default_text=qwen3_think_placeholder)} | {cell('Qwen3-8B (thinking)', 'gsm8k_tr', default_text=qwen3_think_placeholder)} | {cell('Qwen3-8B (thinking)', 'math500_tr', default_text=qwen3_think_placeholder)} | {cell('Qwen3-8B (thinking)', 'yerli_tr_mini', default_text=qwen3_think_placeholder)} | {pair_metric_cell('Qwen3-8B (thinking)', 'truncated_rate')} | {pair_metric_cell('Qwen3-8B (thinking)', 'loop_rate')} |",
         "",
         "## 2. Koşu Ayrıntıları ve Metrikler",
         "",
-        "| Run ID | Model | Arka uç | Set | rp | n | Doğruluk (`acc`) | Ort. Token | TR Oranı | Çıkarılamayan | Kesilen | Git | Seed |",
-        "|---|---|---|---|---|---|---|---|---|---|---|---|---|",
+        "| Run ID | Model | Arka uç | Set | rp | n | Doğruluk (`acc`) | Ort. Token | TR Oranı | Çıkarılamayan | Kesilen | Loop | Git | Seed |",
+        "|---|---|---|---|---|---|---|---|---|---|---|---|---|---|",
     ]
 
     for s in summaries:
@@ -99,11 +110,16 @@ def render_baseline_markdown(
             f"`{s.get('repetition_penalty')}` | {m.get('num_questions')} | "
             f"**{_fmt_pct(m.get('acc'))}**{rescore_mark} | {_fmt_num(m.get('mean_response_tokens'))} | "
             f"{_fmt_pct(m.get('mean_tr_ratio'))} | {_fmt_pct(m.get('unextractable_rate'))} | "
-            f"{_fmt_pct(m.get('truncated_rate'))} | `{s.get('git_hash')}` | `{s.get('seed')}` |"
+            f"{_fmt_pct(m.get('truncated_rate'))} | {_fmt_pct(m.get('loop_rate'))} | `{s.get('git_hash')}` | `{s.get('seed')}` |"
         )
     if any(s.get("rescored_at") for s in summaries):
         lines.append("")
         lines.append("*`rescored_at` ile güncellenmiş `answers.py` üzerinden yeniden puanlanan koşular işaretlidir.")
+    lines.append("")
+    lines.append(
+        "> **Not:** Kesilen ve `Cevap` satırı olmayan çıktılarda yedek kural son `= x` "
+        "(eskiden son sayı); bu çıktılar tahmin niteliğindedir."
+    )
 
     # Section 3: Cross-backend consistency (Mac MLX vs Kaggle vLLM) & rp=1.1 regression
     lines.extend(["", "## 3. Arka Uç Tutarlılığı ve Regresyon Testi", ""])
@@ -142,6 +158,7 @@ def render_baseline_markdown(
                 "",
                 f"> Toplam: **{_fmt_pct(m.get('acc'))}** (n={m.get('num_questions')}), "
                 f"kesilme oranı (`max_new_tokens={s.get('max_new_tokens', 512)}`): **{_fmt_pct(m.get('truncated_rate'))}**, "
+                f"loop oranı: **{_fmt_pct(m.get('loop_rate'))}**, "
                 f"çıkarılamayan: {_fmt_pct(m.get('unextractable_rate'))}, TR oranı: {_fmt_pct(m.get('mean_tr_ratio'))}.",
             ])
             if by_level:
@@ -186,6 +203,19 @@ def render_baseline_markdown(
                 lines.append(
                     f"| `{cat}` | {stats['n']} | {stats['correct']} | {_fmt_pct(stats['acc'])} |"
                 )
+
+    lines.extend([
+        "",
+        "## 6. Faz 1 Sonucu",
+        "",
+        "- **Bilge-9B-base vs Qwen3-8B-Base:** Aynı few-shot protokolünde Bilge-9B-base, GSM8K-TR'de Qwen3-8B-Base'in ~8 puan gerisinde (%70,4 vs %78,7), MATH-500-TR'de ise neredeyse başa baş (%53,0 vs %53,8).",
+        "- **KTS-Bilge-9B-Reasoning döngü sorunu:** Mevcut topluluk reasoning türevi MATH-500-TR'de %27,0 (GSM8K-TR'de %9,2) `loop_rate` ile döngüye giriyor; bu durum zor sorulardaki kazancı gölgeleyip toplam GSM8K-TR başarısını base'in altına (%66,6) çekiyor.",
+        "- **Faz 7 hedefleri:**",
+        "  - GSM8K-TR > **%70,4**",
+        "  - MATH-500-TR > **%53,0**",
+        "  - MATH-500-TR `loop_rate` < **%10**",
+        "  - Türkçe düşünme oranı (TR oranı) ≥ **%98**",
+    ])
 
     lines.append("")
     return "\n".join(lines)

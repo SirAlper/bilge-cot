@@ -502,24 +502,67 @@ def _extract_number_from_marker(marker: str, *, answer_type: str | None = None) 
     return marker
 
 
-def _extract_marker_line(segment: str) -> str | None:
-    # Check #### <ans> or Cevap: / Sonuç: / Yanıt: / Doğru cevap:
+_PLACEHOLDER_RE = re.compile(
+    r"(?i)^(?:<[^<>]{1,30}>|\.{2,}|_{2,}|cevap|sonuç|yanıt|ifade|sayı)$"
+)
+_LEADING_MARKER_PREFIX_RE = re.compile(
+    r"(?i)^(?:[*_`~]+\s*)*(?:doğru\s+)?(?:cevap|sonuç|yanıt)\s*[*_`~]*\s*[:\-]\s*"
+)
+
+
+def _clean_extracted_value(raw: str, *, answer_type: str | None = None) -> str | None:
+    """Clean markdown bold/punctuation and repeated 'Cevap:' prefixes; reject placeholders."""
+    if not raw or not isinstance(raw, str):
+        return None
+    s = raw.strip()
+    trailing_punct_re = r"[.?]+$" if answer_type == "expr" else r"[.!?]+$"
+    # Strip repeated leading bold / marker prefixes (e.g. "Cevap: Cevap: 126", "**Cevap:** 126")
+    for _ in range(5):
+        s_prev = s
+        s = re.sub(r"^(?:\*\*|__|``|`|\*)\s*", "", s)
+        s = re.sub(r"\s*(?:\*\*|__|``|`|\*)$", "", s)
+        s = _LEADING_MARKER_PREFIX_RE.sub("", s).strip()
+        # Clean trailing markdown/punctuation without hurting decimals, times, or expr factorials
+        s = re.sub(r"[\s*`~]+$", "", s)
+        s = re.sub(trailing_punct_re, "", s).strip()
+        if s == s_prev:
+            break
+    if not s or _PLACEHOLDER_RE.match(s):
+        return None
+    return s
+
+
+def _extract_last_equals_number_str(segment: str) -> str | None:
+    """Extract the number right after the last '=' sign in `segment` (e.g. '9 × 4 = 36 saat.')."""
+    matches = list(re.finditer(r"=\s*([^\n=]+)", segment))
+    for m in reversed(matches):
+        rhs = m.group(1).strip()
+        num = _extract_first_number_str(rhs)
+        if num is not None:
+            return num
+    return None
+
+
+def _extract_marker_candidates(segment: str) -> list[str]:
+    """Return all marker-line values (Cevap:, Sonuç:, Yanıt:, ####) in order."""
     marker_re = re.compile(
-        r"(?im)(?:^|\n)\s*(?:####|(?:doğru\s+)?(?:cevap|sonuç|yanıt)\s*[:\-])\s*(.+)$"
+        r"(?im)(?:^|\n)\s*(?:[*_`~]+\s*)*(?:####|(?:doğru\s+)?(?:cevap|sonuç|yanıt)\s*[*_`~]*\s*[:\-])\s*(.+)$"
     )
     matches = list(marker_re.finditer(segment))
     if not matches:
-        # Also allow inline "Cevap: X" if not at start of line
         inline_re = re.compile(
-            r"(?i)(?:doğru\s+cevap|cevap|sonuç|yanıt)\s*[:\-]\s*([^\n]+)"
+            r"(?i)(?:[*_`~]+\s*)*(?:doğru\s+cevap|cevap|sonuç|yanıt)\s*[*_`~]*\s*[:\-]\s*([^\n]+)"
         )
         matches = list(inline_re.finditer(segment))
-    if not matches:
-        return None
-    val = matches[-1].group(1).strip()
-    # Clean trailing sentence period if it's not part of a time/decimal
-    val = re.sub(r"[.!?]+$", "", val).strip()
-    return val or None
+    return [m.group(1).strip() for m in matches]
+
+
+def _extract_marker_line(segment: str, *, answer_type: str | None = None) -> str | None:
+    for raw_val in reversed(_extract_marker_candidates(segment)):
+        cleaned = _clean_extracted_value(raw_val, answer_type=answer_type)
+        if cleaned is not None:
+            return cleaned
+    return None
 
 
 def extract_answer(text: str, *, answer_type: str | None = None) -> str | None:
@@ -529,26 +572,21 @@ def extract_answer(text: str, *, answer_type: str | None = None) -> str | None:
 
     post_think = _split_post_think(text)
 
-    # 1. \boxed{...} — prefer post-</think>, fallback to full text
-    boxed_post = _extract_all_boxed(post_think)
-    if boxed_post:
-        ans = boxed_post[-1]
-        if answer_type == "choice":
-            ch = _extract_choice_from_segment(ans)
-            return ch or ans
-        return ans
-    boxed_all = _extract_all_boxed(text)
-    if boxed_all:
-        ans = boxed_all[-1]
-        if answer_type == "choice":
-            ch = _extract_choice_from_segment(ans)
-            return ch or ans
-        return ans
+    # 1. \boxed{...} — prefer post-</think>, fallback to full text; clean & skip placeholders
+    for seg in (post_think, text):
+        for raw_boxed in reversed(_extract_all_boxed(seg)):
+            ans = _clean_extracted_value(raw_boxed, answer_type=answer_type)
+            if ans is None:
+                continue
+            if answer_type == "choice":
+                ch = _extract_choice_from_segment(ans)
+                return ch or ans
+            return ans
 
     # Special handling for choice
     if answer_type == "choice":
         for seg in (post_think, text):
-            marker = _extract_marker_line(seg)
+            marker = _extract_marker_line(seg, answer_type=answer_type)
             if marker:
                 ch = _extract_choice_from_segment(marker)
                 if ch:
@@ -561,7 +599,7 @@ def extract_answer(text: str, *, answer_type: str | None = None) -> str | None:
     # Special handling for time
     if answer_type == "time":
         for seg in (post_think, text):
-            marker = _extract_marker_line(seg)
+            marker = _extract_marker_line(seg, answer_type=answer_type)
             if marker:
                 t = _extract_time_from_segment(marker)
                 if t:
@@ -573,19 +611,25 @@ def extract_answer(text: str, *, answer_type: str | None = None) -> str | None:
 
     # 2. Marker line (Cevap:, Sonuç:, Yanıt:, ####) — prefer post-</think>
     for seg in (post_think, text):
-        marker = _extract_marker_line(seg)
+        marker = _extract_marker_line(seg, answer_type=answer_type)
         if marker:
             if answer_type != "expr":
                 return _extract_number_from_marker(marker, answer_type=answer_type)
             return marker
 
-    # 3. Last number after </think>
+    # 3. Last "= x" or last number after </think>
     if "</think>" in text:
+        eq_num = _extract_last_equals_number_str(post_think)
+        if eq_num is not None:
+            return eq_num
         num = _extract_last_number_str(post_think)
         if num is not None:
             return num
 
-    # 4. Last number in full text
+    # 4. Last "= x" or last number in full text
+    eq_num = _extract_last_equals_number_str(text)
+    if eq_num is not None:
+        return eq_num
     return _extract_last_number_str(text)
 
 

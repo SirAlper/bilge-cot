@@ -120,7 +120,7 @@ MATH_FEWSHOT_EXAMPLES: list[dict[str, str]] = [
 
 DEFAULT_BASE_STOP_SEQUENCES: list[str] = ["\nSoru:", "\n\nSoru:", "<|im_end|>"]
 DEFAULT_CHAT_STOP_SEQUENCES: list[str] = ["<|im_end|>"]
-CHAT_THINK_ANSWER_SUFFIX: str = "Son cevabı 'Cevap: <cevap>' biçiminde yaz."
+CHAT_THINK_ANSWER_SUFFIX: str = "Son satıra yalnızca 'Cevap: ' yaz ve ardından sonucu ekle."
 
 
 def build_base_fewshot_prompt(

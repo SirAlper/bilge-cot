@@ -21,6 +21,7 @@ from bilgecot.eval.datasets import read_jsonl
 from bilgecot.eval.metrics import (
     compute_eval_metrics,
     extract_think_segment,
+    is_looping_generation,
     unbiased_pass_at_k,
 )
 from bilgecot.eval.prompts import (
@@ -663,7 +664,9 @@ def test_chat_think_model_template_uses_apply_chat_template_and_suffix(tmp_path:
     assert calls[0]["tokenize"] is False
     assert calls[0]["add_generation_prompt"] is True
     assert calls[0]["enable_thinking"] is True
-    assert "Son cevabı 'Cevap: <cevap>' biçiminde yaz." in calls[0]["messages"][-1]["content"]
+    assert "Son satıra yalnızca 'Cevap: ' yaz ve ardından sonucu ekle." in calls[0]["messages"][-1]["content"]
+    assert "<cevap>" not in calls[0]["messages"][-1]["content"]
+    assert "<cevap>" not in rendered
     assert "#reasoning_effort=medium" in rendered
     assert rendered.endswith("<|im_start|>assistant\n<think>\n")
 
@@ -707,5 +710,32 @@ def test_chat_think_model_template_uses_apply_chat_template_and_suffix(tmp_path:
         assert kts_cfg["prompt_mode"] == "chat_think"
         assert kts_cfg["chat_template"] == "model"
         assert int(kts_cfg["max_new_tokens"]) == 4096
+
+
+def test_is_looping_generation_and_loop_rate_metric() -> None:
+    chunk = "Tekrar eden bir cümle dizisi ve kontrol adımı burada sürekli döner. "  # >60 chars
+    assert len(chunk) >= 60
+    looping_text = "Başlangıç adımı.\n" + chunk * 6
+    normal_long_text = "".join(f"Farklı adım {i}: sonuç {i * 7 + 3} elde edilir.\n" for i in range(40))
+
+    assert is_looping_generation(looping_text, "length") is True
+    assert is_looping_generation(looping_text, "stop") is False
+    assert is_looping_generation(normal_long_text, "length") is False
+
+    records = [
+        {
+            "id": "r1",
+            "gold": "1",
+            "samples": [{"text": looping_text, "pred": None, "correct": False, "num_tokens": 4096, "finish_reason": "length"}],
+        },
+        {
+            "id": "r2",
+            "gold": "2",
+            "samples": [{"text": normal_long_text, "pred": "2", "correct": True, "num_tokens": 4096, "finish_reason": "length"}],
+        },
+    ]
+    metrics = compute_eval_metrics(records, compute_tr_ratio=False)
+    assert metrics["truncated_rate"] == pytest.approx(1.0)
+    assert metrics["loop_rate"] == pytest.approx(0.5)
 
 
