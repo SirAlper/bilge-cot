@@ -1,0 +1,24 @@
+# Faz 2: Tokenizer ve sohbet şablonu yapılandırması
+think_mode: "plain_text"  # plain_text (ücretsiz yol varsayılan) | special_token (tam yol)
+model_dir: "models/bilge-9b-4bit-head8"
+exported_tokenizer_dir: "models/bilge-9b-tokenizer-plain"
+output_report: "reports/token_rows.md"
+
+# Özel token adlandırma (yalnızca think_mode: special_token için)
+expected_vocab_size: 144000
+special_token_renames:
+  8: "<think>"
+  9: "</think>"
+
+# Satır normu kontrolü (check_token_rows.py)
+inspect_token_ids: [0, 1, 8, 9]
+normal_sample_size: 1000
+normal_min_id: 256
+seed: 0
+outlier_z_threshold: 2.5
+
+# Sohbet şablonu ayarları
+default_enable_thinking: true
+support_think_flags: true  # /think ve /no_think bayrakları
+strip_history_think: true  # çok turlu sohbette önceki assistant <think> bloklarını çıkar
+train_on: "last"  # last (varsayılan, yalnız son assistant) | all (tüm assistant turları)
