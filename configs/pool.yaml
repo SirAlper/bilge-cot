@@ -1,0 +1,133 @@
+# Faz 3: Soru havuzu, gold eşleme, filtreler ve kirlenme kontrolü yapılandırması
+seed: 0
+max_download_bytes: 5368709120  # 5 GiB kesin indirme sınırı
+
+raw_dir: "data/raw"
+processed_dir: "data/processed"
+eval_dir: "data/eval"
+yks_subdir: "yks"
+report_path: "reports/pool_report.md"
+outputs_dir: "outputs/pool"
+
+# İzinli açık lisanslar (lisansı eksik/belirsiz/izin dışı hiçbir kayıt havuza alınmaz)
+allowed_licenses:
+  - "apache-2.0"
+  - "mit"
+  - "cc-by-4.0"
+  - "bsd-3-clause"
+  - "bsd-2-clause"
+
+# Gold doğrulama referans setleri (orijinal İngilizce kaynaklar)
+gold_references:
+  dapo_math_17k:
+    repo_id: "BytedTsinghua-SIA/DAPO-Math-17k"
+    license: "apache-2.0"
+    files:
+      - "data/dapo-math-17k.parquet"
+  webinstruct_verified:
+    repo_id: "TIGER-Lab/WebInstruct-verified"
+    license: "apache-2.0"
+    files:
+      - "data/train-00000-of-00001.parquet"
+      - "data/test-00000-of-00001.parquet"
+      - "data/train_legacy-00000-of-00001.parquet"
+
+# v1 kaynak kapsamı (AlicanKiraz0 ve Ethosoft bilinçli olarak dışarıda)
+sources:
+  - name: "barandinho_dapo_math"
+    repo_id: "barandinho/turkish-reasoning-distilled-sft"
+    license: "apache-2.0"
+    pool_role: "main"
+    format: "barandinho_jsonl_gz"
+    gold_ref: "dapo_math_17k"
+    default_domain: "math"
+    files:
+      - "data/dapo_math_verified/train.jsonl.gz"
+
+  - name: "barandinho_dapo_math_original"
+    repo_id: "barandinho/turkish-reasoning-distilled-sft"
+    license: "apache-2.0"
+    pool_role: "main"
+    format: "barandinho_jsonl_gz"
+    gold_ref: "dapo_math_17k"
+    default_domain: "math"
+    files:
+      - "data/dapo_math_original_verified/train.jsonl.gz"
+
+  - name: "barandinho_webinstruct"
+    repo_id: "barandinho/turkish-reasoning-distilled-sft"
+    license: "apache-2.0"
+    pool_role: "main"
+    format: "barandinho_jsonl_gz"
+    gold_ref: "webinstruct_verified"
+    default_domain: "science"
+    files:
+      - "data/webinstruct_verified/train.jsonl.gz"
+
+  - name: "openthoughts_tr_18k"
+    repo_id: "selimc/OpenThoughts-TR-18k"
+    license: "mit"
+    pool_role: "translation_ablation"
+    format: "openthoughts_jsonl"
+    gold_ref: null
+    default_domain: "math"
+    allow_unverified_self_answer: true
+    files:
+      - "filtered_translation2.jsonl"
+
+# Gold eşleme ve yedek uzlaşma ayarları
+gold_matching:
+  min_number_jaccard: 0.5
+  allow_zero_number_id_match: true
+  require_trace_agreement: true
+  webinstruct_drop_on_ref_conflict: true
+  webinstruct_rel_tol: 0.01
+  min_consensus_traces: 2
+  allow_single_verified_boxed: true
+  allow_unverified_self_answer: false
+
+# Gerçek doğrulanabilirlik eşikleri (is_verifiable_record)
+verifiability:
+  disallowed_raw_answer_types:
+    - "string"
+    - "other"
+    - "list"
+  max_prose_words: 2
+  reject_english_sentence_gold: true
+
+# Kapsam dışı bırakılan / ertelenen kaynaklar (rapora dinamik yansıtılır)
+deferred_sources:
+  - repo_id: "AlicanKiraz0/Turkish-CoT-Instruct-Dataset"
+    license: "apache-2.0"
+    reason: "gold yok (tek model cevabı, MiniMax-M3); soru üretici model belirtilmemiş. MiniMax-M3 lisansı ve API şartları çıktıların eğitimde kullanılmasını yasaklamıyor."
+  - repo_id: "Ethosoft/OpenR1TurkishReasoning"
+    license: "apache-2.0"
+    reason: "A5 ablation'ı için ayrıldı, v1'de yok"
+  - repo_id: "barandinho/turkish-math-rlvr"
+    license: "unknown"
+    reason: "lisansı belirsiz + gemma-3-4b-it pass_rate; RL/AMC ve MATH-500 çıkarımı bu sürümde dışarıda bırakıldı / ertelendi"
+
+# Havuz filtre eşikleri
+filters:
+  clean_question_markup: true
+  reject_broken_markup: true
+  reject_answer_leak: true
+  reject_multi_subquestion: true
+  minhash_threshold: 0.8
+  minhash_num_perm: 128
+  minhash_shingle_size: 5
+
+# Değerlendirme setleriyle kirlenme kontrolü
+decontam:
+  ngram_size: 13
+  short_question_min_words: 6
+  number_overlap_min_numbers: 3
+  number_overlap_min_jaccard: 0.8
+  number_overlap_min_token_jaccard: 0.25
+  semantic_cosine_threshold: 0.92
+  embedding_model: "BILGEM-AI/Bilge-embedding-1B"
+  embedding_prompt: "sts"
+  calibration_sample_size: 30
+
+# Elle kontrol örneklemi
+sample_review_size: 50

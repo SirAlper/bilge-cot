@@ -1,0 +1,9 @@
+# Faz 3.3: Havuz bölme (cold / rl / val) yapılandırması
+# Not: Gerçek zor/öğrenilebilir RL seçimi Faz 4 pass_rate ile yapılacaktır;
+# Faz 3'te rl ve val her (domain, source) katmanından orantılı ve rastgele (seed sabit) ayrılır.
+seed: 0
+val_size: 500
+rl_size: 1000
+stratify_by:
+  - "domain"
+  - "source"

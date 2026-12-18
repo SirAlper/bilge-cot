@@ -281,3 +281,113 @@ def test_answers_equal_cases(
     pred: str | None, gold: str, answer_type: str | None, expected: bool
 ) -> None:
     assert answers_equal(pred, gold, answer_type=answer_type) is expected
+
+
+@pytest.mark.parametrize(
+    ("pred", "gold", "answer_type", "source", "rel_tol", "expected"),
+    [
+        # Required WebInstruct float/expr tolerant comparisons (rel_tol=0.01)
+        ("13.33 m", r"\dfrac{40}{3} \text{ m}", "float", "barandinho_webinstruct", 0.01, True),
+        (r"\dfrac{40}{3} \text{ m}", "13.33 m", "expr", "barandinho_webinstruct", 0.01, True),
+        ("-4.34e-18 J", r"-4.35 \times 10^{-18} J", "float", "barandinho_webinstruct", 0.01, True),
+        (r"-4.35 \times 10^{-18} \text{ J}", "-4.34e-18 J", "expr", "barandinho_webinstruct", 0.01, True),
+        ("350 K", "341.7 K", "float", "barandinho_webinstruct", 0.01, False),
+        ("-137.45 J/Kmol", r"-137.5 \text{ J/(K}\cdot\text{mol)}", "float", "barandinho_webinstruct", 0.01, True),
+        ("1.98 X 10^22 electrons", r"1.97 \times 10^{22}", "float", "barandinho_webinstruct", 0.01, True),
+        ("$29,571.12", "29571.1", "float", "barandinho_webinstruct", 0.01, True),
+        ("18 ^oC", r"18^\circ\text{C}", "float", "barandinho_webinstruct", 0.01, True),
+        # Tiny opposite-sign scientific numbers must NOT falsely match via abs_tol
+        ("-4.34e-18 J", "+4.34e-18 J", "float", "barandinho_webinstruct", 0.01, False),
+        # Tuple/coordinate expressions must not crash parse_physical_quantity
+        ("(1, 2)", "(1, 2)", "expr", "barandinho_webinstruct", 0.01, True),
+        ("(1, 2)", "(1, 3)", "expr", "barandinho_webinstruct", 0.01, False),
+        # WebInstruct int and percentage also use tolerant/unit-stripped path
+        ("1730 J", r"1730 \text{ J}", "int", "barandinho_webinstruct", 0.01, True),
+        (r"1730 \text{ J}", "1730 J", "int", "barandinho_webinstruct", 0.01, True),
+        ("$96,000", "96,000", "int", "barandinho_webinstruct", 0.01, True),
+        ("96.000", "$96,000", "int", "barandinho_webinstruct", 0.01, True),
+        ("1400 N", r"1.4 \times 10^{3} \, \text{N}", "int", "barandinho_webinstruct", 0.01, True),
+        ("59°", r"59^\circ", "int", "barandinho_webinstruct", 0.01, True),
+        ("12.5%", "12.5", "percentage", "barandinho_webinstruct", 0.01, True),
+        ("12,5%", "12.5%", "percentage", "barandinho_webinstruct", 0.01, True),
+        # English-locale WebInstruct gold ('.' decimal, ',' thousands) + ambiguous pred dual reading
+        ("9.22", "9.217", "float", "barandinho_webinstruct", 0.01, True),
+        ("9,22", "9.217", "float", "barandinho_webinstruct", 0.01, True),
+        ("1.5 kg", "1.500 kg", "float", "barandinho_webinstruct", 0.01, True),
+        ("1,5 kg", "1.500 kg", "float", "barandinho_webinstruct", 0.01, True),
+        ("2.35 m/s", "2.345 m/s", "float", "barandinho_webinstruct", 0.01, True),
+        ("2,35 m/s", "2.345 m/s", "float", "barandinho_webinstruct", 0.01, True),
+        ("350 K", "341.7 K", "float", "barandinho_webinstruct", 0.01, False),
+        # Round 6: valid physical units MUST stay True
+        (r"1730 \text{ J}", "1730 J", "float", "barandinho_webinstruct", 0.01, True),
+        ("-137.45 J/(K*mol)", r"-137.45 \text{ J/(K}\cdot\text{mol)}", "float", "barandinho_webinstruct", 0.01, True),
+        (r"3.84 \times 10^{15} s^{-1}", "3.8e15 s^(-1)", "float", "barandinho_webinstruct", 0.01, True),
+        ("148 m/s^2", "148.1 m/s^2", "float", "barandinho_webinstruct", 0.01, True),
+        ("1.2 m/s^2", r"1.20 \text{ m/s}^2", "float", "barandinho_webinstruct", 0.01, True),
+        # Round 6: algebraic expressions / equations MUST NOT strip trailing math as units (all False!)
+        ("2 x^3 - 1", "2 x^2 + 3", "expr", "barandinho_webinstruct", 0.01, False),
+        (r"3\cos(x)", r"3\sin(x)", "expr", "barandinho_webinstruct", 0.01, False),
+        ("10", "10 x + 5", "expr", "barandinho_webinstruct", 0.01, False),
+        ("4", "4n+1", "expr", "barandinho_webinstruct", 0.01, False),
+        ("2", "2kq/d^2", "expr", "barandinho_webinstruct", 0.01, False),
+        ("4.9", "4.9t^2 + 12t - 1.8 = 0", "expr", "barandinho_webinstruct", 0.01, False),
+        # Round 6: unit conflicts when BOTH sides have recognized different units -> False
+        ("3 s", "3 m", "float", "barandinho_webinstruct", 0.01, False),
+        ("10 kg", "10 m", "float", "barandinho_webinstruct", 0.01, False),
+        ("25 J", "25 N", "float", "barandinho_webinstruct", 0.01, False),
+        # When one side lacks a unit, existing tolerant behavior remains True
+        ("3", "3 m", "float", "barandinho_webinstruct", 0.01, True),
+        # DAPO math keeps EXACT equality even for expr/float/int
+        ("13.33", r"\dfrac{40}{3}", "expr", "barandinho_dapo_math", 0.01, False),
+        ("13.33", r"\dfrac{40}{3}", "float", "barandinho_dapo_math", 0.01, False),
+        ("100", "101", "int", "barandinho_dapo_math", 0.01, False),
+    ],
+)
+def test_compare_answers_webinstruct_tolerant_vs_exact(
+    pred: str,
+    gold: str,
+    answer_type: str,
+    source: str,
+    rel_tol: float,
+    expected: bool,
+) -> None:
+    from bilgecot.answers import compare_answers
+
+    assert (
+        compare_answers(
+            pred,
+            gold,
+            answer_type=answer_type,
+            source=source,
+            rel_tol=rel_tol,
+        )
+        is expected
+    )
+
+
+def test_parse_physical_quantity_number_locale_en_vs_tr() -> None:
+    from bilgecot.answers import parse_physical_quantity
+
+    # English locale: "." is decimal, "," is thousands
+    assert parse_physical_quantity("9.217", number_locale="en") == pytest.approx(9.217)
+    assert parse_physical_quantity("1.500 kg", number_locale="en") == pytest.approx(1.5)
+    assert parse_physical_quantity("2.345 m/s", number_locale="en") == pytest.approx(2.345)
+    assert parse_physical_quantity("$96,000", number_locale="en") == pytest.approx(96000.0)
+
+    # Turkish locale (default): "." is thousands, "," is decimal
+    assert parse_physical_quantity("12.000", number_locale="tr") == pytest.approx(12000.0)
+    assert parse_physical_quantity("2,345 m/s", number_locale="tr") == pytest.approx(2.345)
+
+    # Algebraic/equation strings must return None from parse_physical_quantity
+    for expr in (
+        "2 x^3 - 1",
+        r"3\cos(x)",
+        "10 x + 5",
+        "4n+1",
+        "2kq/d^2",
+        "4.9t^2 + 12t - 1.8 = 0",
+        "A -> B",
+        r"x \rightarrow 0",
+    ):
+        assert parse_physical_quantity(expr, number_locale="en") is None
+        assert parse_physical_quantity(expr, number_locale="tr") is None

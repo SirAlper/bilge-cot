@@ -119,6 +119,7 @@ MATH_FEWSHOT_EXAMPLES: list[dict[str, str]] = [
 ]
 
 DEFAULT_BASE_STOP_SEQUENCES: list[str] = ["\nSoru:", "\n\nSoru:", "<|im_end|>"]
+DEFAULT_DIRECT_STOP_SEQUENCES: list[str] = ["\n"]
 DEFAULT_CHAT_STOP_SEQUENCES: list[str] = ["<|im_end|>"]
 CHAT_THINK_ANSWER_SUFFIX: str = "Son satıra yalnızca 'Cevap: ' yaz ve ardından sonucu ekle."
 
@@ -140,6 +141,23 @@ def build_base_fewshot_prompt(
             f"Cevap: {ex['answer']}"
         )
     parts.append(f"Soru: {question.strip()}\nÇözüm:")
+    return "\n\n".join(parts)
+
+
+def build_direct_answer_prompt(
+    question: str,
+    *,
+    examples: list[dict[str, str]] | None = None,
+) -> str:
+    """Format a 5-shot direct-answer prompt (no solution steps) for the 'easy without thinking' filter."""
+    shots = examples if examples is not None else BASE_FEWSHOT_EXAMPLES
+    parts: list[str] = ["Soruları çözüm yazmadan yalnızca cevapla."]
+    for ex in shots:
+        parts.append(
+            f"Soru: {ex['question']}\n"
+            f"Cevap: {ex['answer']}"
+        )
+    parts.append(f"Soru: {question.strip()}\nCevap:")
     return "\n\n".join(parts)
 
 
@@ -218,9 +236,11 @@ def build_prompt(
     chat_template: str | None = None,
     tokenizer: Any | None = None,
 ) -> str:
-    """Build a prompt according to protocol mode (`base_fewshot`, `math_fewshot`, or `chat_think`)."""
+    """Build a prompt according to protocol mode (`base_fewshot`, `direct_answer`, `math_fewshot`, or `chat_think`)."""
     if mode == "base_fewshot":
         return build_base_fewshot_prompt(question, examples=examples)
+    if mode == "direct_answer":
+        return build_direct_answer_prompt(question, examples=examples)
     if mode == "math_fewshot":
         return build_math_fewshot_prompt(question, examples=examples)
     if mode == "chat_think":
@@ -235,6 +255,8 @@ def build_prompt(
 
 
 def default_stop_sequences(mode: str) -> list[str]:
+    if mode == "direct_answer":
+        return list(DEFAULT_DIRECT_STOP_SEQUENCES)
     if mode in {"base_fewshot", "math_fewshot"}:
         return list(DEFAULT_BASE_STOP_SEQUENCES)
     if mode == "chat_think":
@@ -243,7 +265,7 @@ def default_stop_sequences(mode: str) -> list[str]:
 
 
 def prompt_metadata(mode: str) -> dict[str, Any]:
-    if mode == "base_fewshot":
+    if mode in {"base_fewshot", "direct_answer"}:
         shots = len(BASE_FEWSHOT_EXAMPLES)
     elif mode == "math_fewshot":
         shots = len(MATH_FEWSHOT_EXAMPLES)

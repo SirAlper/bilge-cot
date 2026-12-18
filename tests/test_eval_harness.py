@@ -28,6 +28,8 @@ from bilgecot.eval.prompts import (
     BASE_FEWSHOT_EXAMPLES,
     MATH_FEWSHOT_EXAMPLES,
     build_prompt,
+    default_stop_sequences,
+    prompt_metadata,
 )
 from bilgecot.eval.run_eval import load_eval_config, run_evaluation
 from bilgecot.report import render_baseline_markdown
@@ -48,6 +50,19 @@ def test_build_prompt_base_fewshot_and_chat_think() -> None:
     p_think = build_prompt("2 + 2 kaçtır?", mode="chat_think")
     assert "<|im_start|>user\n2 + 2 kaçtır?<|im_end|>" in p_think
     assert p_think.endswith("<|im_start|>assistant\n<think>\n")
+
+    p_direct = build_prompt("12 + 8 kaçtır?", mode="direct_answer")
+    assert p_direct.startswith("Soruları çözüm yazmadan yalnızca cevapla.")
+    assert p_direct.count("Soru:") == 6  # 5 shots + 1 target
+    assert p_direct.count("Cevap:") == 6
+    assert "Çözüm" not in p_direct
+    assert p_direct.endswith("Soru: 12 + 8 kaçtır?\nCevap:")
+    assert default_stop_sequences("direct_answer") == ["\n"]
+    assert prompt_metadata("direct_answer")["num_shots"] == 5
+
+    # Ensure build_direct_answer_prompt is defined exactly once in prompts.py
+    prompts_src = Path("src/bilgecot/eval/prompts.py").read_text(encoding="utf-8")
+    assert prompts_src.count("def build_direct_answer_prompt(") == 1
 
 
 def test_truncate_on_stop_sequence() -> None:

@@ -863,3 +863,436 @@ def answers_equal(
     return _turkish_lower(_strip_latex_wrappers(pred_s)) == _turkish_lower(
         _strip_latex_wrappers(gold_s)
     )
+
+
+_PHYS_TEXT_CMD_RE = re.compile(
+    r"\\(?:text|mathrm|textbf|textit|mathbf|operatorname|unit|rm)\s*\{([^{}]*)\}"
+)
+_PHYS_DEG_RE = re.compile(r"(?:\^\s*\{?\s*(?:\\circ|o|°)\s*\}?|°)\s*[CFKcfk]?\b")
+_PHYS_SCI_RE = re.compile(
+    r"^\s*[$₺€£]?\s*(-?\d+(?:[.,]\d+)?)\s*"
+    r"(?:(?:\\times|\\cdot|[xX×*])\s*10\s*\^?\s*\{?\s*([+-]?\d+)\s*\}?|[eE]\s*([+-]?\d+))"
+)
+_PHYS_ASSIGN_PREFIX_RE = re.compile(r"^\s*(?:\\?[A-Za-z][A-Za-z0-9_{}^\\]*)\s*=\s*")
+_PHYS_LEADING_NUM_RE = re.compile(
+    r"^\s*[$₺€£]?\s*(-?(?:\d{1,3}(?:,\d{3})+(?:\.\d+)?|\d{1,3}(?:\.\d{3})+(?:,\d+)?|\d+(?:[.,]\d+)?))\s*(%?)"
+)
+_PHYS_LEADING_LATEX_FRAC_RE = re.compile(
+    r"^\s*(-?\\(?:d|t)?frac\{\s*-?\d+(?:\.\d+)?\s*\}\{\s*-?\d+(?:\.\d+)?\s*\})"
+)
+_PHYS_LEADING_PLAIN_FRAC_RE = re.compile(r"^\s*(-?\d+\s*/\s*\d+)(?!\s*[A-Za-z])")
+_PHYS_AMBIGUOUS_3DEC_RE = re.compile(r"\b\d{1,3}[.,]\d{3}\b")
+_EN_PLAIN_NUM_RE = re.compile(r"^\s*[$₺€£]?\s*(-?(?:\d{1,3}(?:,\d{3})+(?:\.\d+)?|\d+(?:\.\d+)?))\s*%?\s*$")
+_EN_PLAIN_FRAC_RE = re.compile(r"^\s*(-?\d+(?:\.\d+)?)\s*/\s*(\d+(?:\.\d+)?)\s*$")
+_EN_LATEX_FRAC_RE = re.compile(r"^\s*(-?)\\(?:d|t)?frac\{\s*(-?\d+(?:\.\d+)?)\s*\}\{\s*(\d+(?:\.\d+)?)\s*\}\s*$")
+
+_PHYS_FORBIDDEN_MATH_CMD_RE = re.compile(
+    r"\\(?:sin|cos|tan|cot|sec|csc|arcsin|arccos|arctan|sinh|cosh|tanh|ln|log|exp|sqrt|lim|sum|prod|int|rightarrow|to|leftrightarrow|le|ge)\b"
+)
+_PHYS_EXP_RE = re.compile(r"\^\s*(?:\{\s*[+-]?\d+\s*\}|\(\s*[+-]?\d+\s*\)|[+-]?\d+)")
+
+# Recognized physical unit tokens (case-sensitive SI symbols + multi-char unit names)
+_KNOWN_SI_UNIT_TOKENS: frozenset[str] = frozenset(
+    {
+        "m", "km", "cm", "mm", "dm", "um", "µm", "μm", "nm", "pm", "fm", "mi", "ft", "in", "yd", "Å",
+        "s", "sec", "ms", "us", "µs", "μs", "ns", "ps", "min", "hr", "hrs", "h", "day", "days", "yr", "yrs",
+        "g", "kg", "mg", "ug", "µg", "μg", "lb", "lbs", "oz", "amu", "u", "Da", "kDa",
+        "mol", "mmol", "kmol", "umol", "µmol", "μmol", "M", "mM", "uM", "µM", "μM", "nM",
+        "K", "C", "F", "oC", "oF", "deg", "rad", "sr", "rev", "rpm",
+        "J", "kJ", "MJ", "GJ", "mJ", "cal", "kcal", "eV", "keV", "MeV", "GeV", "Wh", "kWh", "BTU",
+        "W", "kW", "MW", "GW", "mW", "hp",
+        "N", "kN", "MN", "mN", "dyn",
+        "Pa", "kPa", "MPa", "GPa", "atm", "bar", "mbar", "torr", "mmHg", "psi",
+        "L", "l", "mL", "ml", "dL", "dl", "uL", "µL", "μL", "gal",
+        "V", "mV", "kV", "MV", "A", "mA", "uA", "µA", "μA", "kA",
+        "mC", "uC", "µC", "μC", "nC", "pC", "mF", "uF", "µF", "μF", "nF", "pF",
+        "H", "mH", "uH", "µH", "μH", "Ω", "kΩ", "MΩ", "ohm", "ohms", "S",
+        "T", "mT", "uT", "µT", "μT", "G", "Wb",
+        "Hz", "kHz", "MHz", "GHz", "THz",
+        "ppm", "ppb", "TL", "USD", "EUR",
+    }
+)
+_KNOWN_LOWER_UNIT_WORDS: frozenset[str] = frozenset(
+    {
+        "electrons", "electron", "protons", "proton", "neutrons", "neutron",
+        "photons", "photon", "atoms", "atom", "molecules", "molecule",
+        "ions", "ion", "muons", "muon", "particles", "particle",
+        "meters", "metres", "meter", "metre", "seconds", "second", "saniye",
+        "minutes", "minute", "dakika", "hours", "hour", "saat", "days", "gün",
+        "years", "year", "yıl", "grams", "gram", "kilograms", "kilogram",
+        "liters", "litres", "liter", "litre", "newtons", "newton",
+        "joules", "joule", "watts", "watt", "volts", "volt", "amperes", "ampere", "amper",
+        "kelvin", "kelvins", "celsius", "fahrenheit", "degrees", "degree", "derece",
+        "dollars", "dollar", "dolar", "lira", "cents", "cent",
+        "unfavorable", "favorable", "units", "unit", "birim", "percent", "yüzde",
+        "radians", "radian", "hertz", "pascals", "pascal", "moles", "mole",
+        "coulombs", "coulomb", "ohms", "teslas", "tesla", "farads", "farad",
+    }
+)
+_SORTED_COMPOUND_SI = sorted(
+    (t for t in _KNOWN_SI_UNIT_TOKENS if len(t) >= 1 and t.isalpha()),
+    key=len,
+    reverse=True,
+)
+
+
+def _is_valid_unit_token(tok: str) -> bool:
+    if not tok:
+        return True
+    if tok in _KNOWN_SI_UNIT_TOKENS or tok.lower() in _KNOWN_LOWER_UNIT_WORDS:
+        return True
+    # Allow glued SI products like "kgm", "Kmol", "Nm" (length >= 2) if cleanly factorizable
+    if len(tok) >= 2:
+        n = len(tok)
+        dp = [False] * (n + 1)
+        dp[0] = True
+        for i in range(n):
+            if not dp[i]:
+                continue
+            for piece in _SORTED_COMPOUND_SI:
+                if tok.startswith(piece, i):
+                    dp[i + len(piece)] = True
+        if dp[n]:
+            return True
+    return False
+
+
+def _unwrap_text_blocks(s: str) -> str:
+    for _ in range(3):
+        nxt = _PHYS_TEXT_CMD_RE.sub(lambda m: f" {m.group(1)} ", s)
+        if nxt == s:
+            break
+        s = nxt
+    return s
+
+
+def _looks_like_unit_suffix(rest: str) -> bool:
+    """Return True iff `rest` (the text after a numeric value) is a valid physical unit suffix, NOT math/algebra."""
+    r = rest.strip().rstrip(".,;")
+    if not r:
+        return True
+    # Disqualify equations, sums, arrows, inequalities, math functions, commas outside \text{}
+    if any(sym in r for sym in ("=", "+", "->", "<", ">", ";")):
+        return False
+    if _PHYS_FORBIDDEN_MATH_CMD_RE.search(r):
+        return False
+    # Strip exponents before checking for stray '-' (negative exponents like s^-1 / s^{-1} / s^(-1) are allowed)
+    r_no_exp = _PHYS_EXP_RE.sub("", r)
+    if "-" in r_no_exp:
+        return False
+
+    unwrapped = _unwrap_text_blocks(r_no_exp)
+    if "," in unwrapped:
+        return False
+    # Remove degree markers and LaTeX spacing/multiplication commands
+    unwrapped = _PHYS_DEG_RE.sub(" ", unwrapped)
+    unwrapped = re.sub(r"\\(?:cdot|times|rm|left|right|[,;!]|quad|qquad)", " ", unwrapped)
+    # Any remaining backslash command means non-unit LaTeX (e.g. \pi, \alpha, \frac)
+    if "\\" in unwrapped:
+        return False
+    # Check that remaining punctuation is only unit separators
+    if re.search(r"[^A-Za-zµμΩÅ°%$₺€£0-9\s/·*.()]", unwrapped):
+        return False
+    # Standalone digits outside exponents are not units (except e.g. already stripped ^2)
+    alpha_tokens = re.findall(r"[A-Za-zµμΩÅ]+", unwrapped)
+    if not alpha_tokens:
+        # Pure symbols like "%", "°", "$" are valid units
+        return bool(re.search(r"[%°$₺€£]", unwrapped) or not unwrapped.strip())
+    return all(_is_valid_unit_token(tok) for tok in alpha_tokens)
+
+
+def _canonicalize_unit_suffix(rest: str) -> str | None:
+    """Normalize a verified physical unit suffix to a canonical comparison key (or None if unitless)."""
+    r = rest.strip().rstrip(".,;")
+    if not r:
+        return None
+    u = _unwrap_text_blocks(r)
+    u = re.sub(r"\\(?:rm|left|right|[,;!]|quad|qquad)", " ", u)
+    u = u.replace("\\cdot", "*").replace("·", "*").replace("×", "*")
+    u = u.replace("²", "^2").replace("³", "^3")
+    # Degree / temperature canonicalization
+    u = re.sub(r"(?:\^\s*\{?\s*(?:\\circ|o|°)\s*\}?|°)\s*C\b", " degC ", u)
+    u = re.sub(r"(?:\^\s*\{?\s*(?:\\circ|o|°)\s*\}?|°)\s*F\b", " degF ", u)
+    u = re.sub(r"(?:\^\s*\{?\s*(?:\\circ|o|°)\s*\}?|°)", " deg ", u)
+    # Normalize exponents: ^{-1}, ^(-1), ^-1 -> ^-1 ; ^{2}, ^(2) -> ^2
+    u = re.sub(r"\^\s*\{\s*([+-]?\d+)\s*\}", r"^\1", u)
+    u = re.sub(r"\^\s*\(\s*([+-]?\d+)\s*\)", r"^\1", u)
+    u = re.sub(r"\s+", " ", u).strip()
+    if not u:
+        return None
+    # Ignore pure currency prefix/suffix when comparing against currency-less numbers
+    if u in {"$", "₺", "€", "£", "USD", "TL", "EUR", "dollars", "dollar", "dolar", "lira"}:
+        return None
+    # Normalize common unit word aliases (word-boundary safe)
+    aliases = (
+        (r"\bsec\b|\bseconds?\b|\bsaniye\b", "s"),
+        (r"\bmetres?\b|\bmeters?\b|\bmetre\b", "m"),
+        (r"\blitres?\b|\bliters?\b|\blitre\b", "L"),
+        (r"\bkilograms?\b|\bkilogram\b", "kg"),
+        (r"\bgrams?\b|\bgram\b", "g"),
+        (r"\bnewtons?\b", "N"),
+        (r"\bjoules?\b", "J"),
+        (r"\bwatts?\b", "W"),
+        (r"\bvolts?\b", "V"),
+        (r"\bamperes?\b|\bamper\b", "A"),
+        (r"\bkelvins?\b", "K"),
+        (r"\bdegrees?\b|\bderece\b", "deg"),
+        (r"\bradians?\b", "rad"),
+        (r"\bmoles?\b", "mol"),
+        (r"\bhertz\b", "Hz"),
+        (r"\bpascals?\b", "Pa"),
+    )
+    for pat, repl in aliases:
+        u = re.sub(pat, repl, u, flags=re.IGNORECASE)
+    # Collapse spaces around operators and exponents, normalize common compound physics units
+    u = re.sub(r"\s*\^\s*", "^", u)
+    u = re.sub(r"\s*([/*()])\s*", r"\1", u)
+    u = re.sub(r"\s+", "*", u)
+    if u in {"J/Kmol", "J/(Kmol)", "J/(K*mol)", "J/(mol*K)", "J*K^-1*mol^-1"}:
+        return "J/(K*mol)"
+    if u in {"m/s^2", "m*s^-2"}:
+        return "m/s^2"
+    if u in {"m/s", "m*s^-1"}:
+        return "m/s"
+    if u in {"s^-1", "1/s"}:
+        return "s^-1"
+    return u
+
+
+def _normalize_number_en(raw: str) -> float | None:
+    """Parse an English-locale number ('.' decimal, ',' thousands) without Turkish dot-thousands misread."""
+    if not raw:
+        return None
+    s = raw.strip()
+    m_num = _EN_PLAIN_NUM_RE.match(s)
+    if m_num:
+        cleaned = m_num.group(1).replace(",", "")
+        try:
+            val = float(cleaned)
+            return val if math.isfinite(val) else None
+        except ValueError:
+            return None
+    m_frac = _EN_PLAIN_FRAC_RE.match(s) or _EN_LATEX_FRAC_RE.match(s)
+    if m_frac:
+        try:
+            if m_frac.lastindex == 3:
+                sign = -1.0 if m_frac.group(1) == "-" else 1.0
+                num = sign * float(m_frac.group(2))
+                den = float(m_frac.group(3))
+            else:
+                num = float(m_frac.group(1))
+                den = float(m_frac.group(2))
+            if den != 0:
+                val = num / den
+                return val if math.isfinite(val) else None
+        except ValueError:
+            return None
+    return None
+
+
+def _parse_physical_with_meta(
+    raw: str,
+    *,
+    number_locale: str = "tr",
+) -> tuple[float, str | None, int | None, int | None] | None:
+    """Parse `(value, canonical_unit, sci_mantissa_decimals, sci_exp)` or None if not a physical quantity."""
+    if number_locale not in {"tr", "en"}:
+        raise ValueError(f"Unsupported number_locale: {number_locale!r} (expected 'tr' or 'en')")
+    if not raw:
+        return None
+    s = _strip_latex_wrappers(str(raw).strip())
+    s = re.sub(r"\\(?:left|right)\b", "", s)
+    s = re.sub(r"\\[,;!]|\\quad|\\qquad|\\approx|\\sim|~", " ", s)
+    s = s.strip().rstrip(".,;")
+    if not s:
+        return None
+
+    # Strip short variable assignment prefix ONLY if LHS is a simple variable and RHS has no '='
+    if "=" in s:
+        if s.count("=") == 1:
+            lhs, rhs = s.split("=", 1)
+            if len(lhs.strip()) <= 16 and re.fullmatch(r"\\?[A-Za-z][A-Za-z0-9_{}]*", lhs.strip()):
+                s = rhs.strip()
+            else:
+                return None
+        else:
+            return None
+
+    # Disqualify arrows / inequalities immediately
+    if any(tok in s for tok in ("->", "\\rightarrow", "\\to", "\\leftrightarrow", "<", ">")):
+        return None
+
+    def _parse_num_locale(tok: str) -> float | None:
+        if number_locale == "en":
+            return _normalize_number_en(tok)
+        return normalize_number(tok)
+
+    # 1. Scientific notation at start: "-4.34e-18 J", "3.84 \times 10^{15} s^{-1}", "1.4 \times 10^{3} \text{N}"
+    m_sci = _PHYS_SCI_RE.match(s)
+    if m_sci:
+        rest = s[m_sci.end() :]
+        if _looks_like_unit_suffix(rest):
+            mantissa_raw = m_sci.group(1).replace(",", ".")
+            exp_str = m_sci.group(2) if m_sci.group(2) is not None else m_sci.group(3)
+            try:
+                exp_int = int(exp_str)
+                val = float(mantissa_raw) * (10.0 ** exp_int)
+                if math.isfinite(val):
+                    dec = len(mantissa_raw.split(".", 1)[1]) if "." in mantissa_raw else 0
+                    return val, _canonicalize_unit_suffix(rest), dec, exp_int
+            except (ValueError, OverflowError):
+                pass
+        return None
+
+    # 2. Leading LaTeX fraction: "\dfrac{40}{3} \text{ m}"
+    m_lfrac = _PHYS_LEADING_LATEX_FRAC_RE.match(s)
+    if m_lfrac:
+        rest = s[m_lfrac.end() :]
+        if _looks_like_unit_suffix(rest):
+            val = _parse_num_locale(m_lfrac.group(1))
+            if val is not None and math.isfinite(val):
+                return float(val), _canonicalize_unit_suffix(rest), None, None
+        return None
+
+    # 3. Leading plain integer fraction: "40/3 m"
+    m_pfrac = _PHYS_LEADING_PLAIN_FRAC_RE.match(s)
+    if m_pfrac:
+        rest = s[m_pfrac.end() :]
+        if _looks_like_unit_suffix(rest):
+            val = _parse_num_locale(m_pfrac.group(1))
+            if val is not None and math.isfinite(val):
+                return float(val), _canonicalize_unit_suffix(rest), None, None
+        return None
+
+    # 4. Leading plain number + optional physical unit suffix (e.g. "1730 \text{ J}", "1.20 \text{ m/s}^2")
+    m_lead = _PHYS_LEADING_NUM_RE.match(s)
+    if m_lead:
+        num_str = m_lead.group(1)
+        pct_str = m_lead.group(2)
+        rest = s[m_lead.end() :]
+        full_rest = (pct_str + " " + rest).strip() if pct_str else rest
+        if _looks_like_unit_suffix(full_rest):
+            val = _parse_num_locale(num_str)
+            if val is not None and math.isfinite(val):
+                return float(val), _canonicalize_unit_suffix(full_rest), None, None
+        # If leading number had non-unit trailing math (e.g. "2 x^3 - 1", "4n+1", "2kq/d^2"),
+        # fall through ONLY to pure constant SymPy check (which rejects any free_symbols!)
+
+    # 5. Pure numeric symbolic constant without free variables (e.g. "2\sqrt{13}", "\frac{\pi}{4}")
+    if not _PHYS_FORBIDDEN_MATH_CMD_RE.search(s) or "\\sqrt" in s:
+        sym = _parse_sympy_expr(s)
+        if sym is not None and hasattr(sym, "evalf") and getattr(sym, "free_symbols", None) == set():
+            try:
+                val = float(sym.evalf())
+                if math.isfinite(val):
+                    return val, None, None, None
+            except (TypeError, ValueError, OverflowError, AttributeError):
+                pass
+
+    return None
+
+
+def parse_physical_quantity(raw: str, *, number_locale: str = "tr") -> float | None:
+    """Parse a numeric or physical-quantity answer (units, \\text{}, sci notation, \\dfrac) into float.
+
+    Returns None for algebraic expressions/equations (e.g. `2 x^3 - 1`, `3\\cos(x)`, `4n+1`, `2kq/d^2`).
+    """
+    parsed = _parse_physical_with_meta(raw, number_locale=number_locale)
+    return parsed[0] if parsed is not None else None
+
+
+def extract_canonical_unit(raw: str, *, number_locale: str = "en") -> str | None:
+    """Extract canonical physical unit from a physical quantity string, or None if unitless/unrecognized."""
+    parsed = _parse_physical_with_meta(raw, number_locale=number_locale)
+    return parsed[1] if parsed is not None else None
+
+
+def _floats_rel_close(
+    p_val: float,
+    g_val: float,
+    rel_tol: float,
+    *,
+    p_sci: tuple[int | None, int | None] = (None, None),
+    g_sci: tuple[int | None, int | None] = (None, None),
+) -> bool:
+    if not (math.isfinite(p_val) and math.isfinite(g_val)):
+        return False
+    if p_val == 0.0 and g_val == 0.0:
+        return True
+    if p_val == 0.0 or g_val == 0.0:
+        return abs(p_val - g_val) <= 1e-12
+    if (p_val > 0) != (g_val > 0):
+        return False
+    rel_diff = abs(p_val - g_val) / max(abs(p_val), abs(g_val))
+    if rel_diff <= rel_tol:
+        return True
+    # Allow exact significant-figure rounding in scientific notation (e.g. 3.84e15 vs 3.8e15)
+    # capped strictly at 2 * rel_tol (<= 2%) so large discrepancies like 350 vs 341.7 stay False
+    p_dec, p_exp = p_sci
+    g_dec, g_exp = g_sci
+    if rel_diff <= min(0.02, 2.0 * rel_tol) and p_exp is not None and g_exp is not None and p_exp == g_exp:
+        scale = 10.0 ** p_exp
+        pm = p_val / scale
+        gm = g_val / scale
+        if p_dec is not None and g_dec is not None:
+            lo_dec = min(p_dec, g_dec)
+            if math.isclose(round(pm, lo_dec), round(gm, lo_dec), abs_tol=1e-9):
+                return True
+    return False
+
+
+def compare_answers(
+    pred: str | None,
+    gold: str | None,
+    *,
+    answer_type: str | None = None,
+    source: str | None = None,
+    rel_tol: float | None = 0.01,
+) -> bool:
+    """Compare pred vs gold.
+
+    - WebInstruct (`int`, `float`, `percentage`, `frac`, `expr`): parses English-locale GOLD
+      (`"."` decimal, `","` thousands), verifies physical units (rejecting unit conflicts like
+      `"3 s"` vs `"3 m"` and never stripping algebraic expressions as units), tries dual TR/EN
+      reading on ambiguous prediction patterns (`\\d{1,3}[.,]\\d{3}`), and applies `rel_tol`.
+    - DAPO, eval, `choice`, and `code`: strict exact `answers_equal` with Turkish number rules.
+    """
+    if pred is None or gold is None:
+        return False
+
+    pred_s = str(pred).strip()
+    gold_s = str(gold).strip()
+    if not pred_s or not gold_s:
+        return False
+
+    atype = (answer_type or "expr").strip().lower()
+    is_webinstruct = bool(source and "webinstruct" in str(source).lower())
+
+    if is_webinstruct and atype in {"int", "float", "percentage", "percent", "frac", "expr"} and rel_tol is not None and rel_tol > 0:
+        g_meta = _parse_physical_with_meta(gold_s, number_locale="en")
+        pred_metas: list[tuple[float, str | None, int | None, int | None]] = []
+        p_tr = _parse_physical_with_meta(pred_s, number_locale="tr")
+        if p_tr is not None:
+            pred_metas.append(p_tr)
+        if _PHYS_AMBIGUOUS_3DEC_RE.search(pred_s) or p_tr is None or "." in pred_s or "," in pred_s:
+            p_en = _parse_physical_with_meta(pred_s, number_locale="en")
+            if p_en is not None and all(pm[0] != p_en[0] or pm[1] != p_en[1] for pm in pred_metas):
+                pred_metas.append(p_en)
+
+        if g_meta is not None and pred_metas:
+            g_val, g_unit, g_dec, g_exp = g_meta
+            # Unit conflict check: if BOTH sides have recognized units and they differ -> False
+            for p_val, p_unit, p_dec, p_exp in pred_metas:
+                if p_unit is not None and g_unit is not None and p_unit != g_unit:
+                    continue
+                if _floats_rel_close(
+                    p_val,
+                    g_val,
+                    rel_tol,
+                    p_sci=(p_dec, p_exp),
+                    g_sci=(g_dec, g_exp),
+                ):
+                    return True
+            return False
+
+    return answers_equal(pred_s, gold_s, answer_type=answer_type)

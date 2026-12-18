@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import ast
+import inspect
 import json
 import re
 from pathlib import Path
@@ -138,3 +140,97 @@ def test_kaggle_comparison_configs_protocol_and_unique_run_ids() -> None:
         else:
             assert cfg["prompt_mode"] == "base_fewshot"
             assert cfg["add_bos"] is True
+
+
+def test_kaggle_pool_filters_notebook_structure_and_rules() -> None:
+    nb_path = Path("notebooks/kaggle_pool_filters.ipynb")
+    assert nb_path.is_file(), "notebooks/kaggle_pool_filters.ipynb must exist"
+
+    nb = json.loads(nb_path.read_text(encoding="utf-8"))
+    assert nb["nbformat"] == 4
+    assert isinstance(nb["cells"], list) and len(nb["cells"]) >= 5
+
+    code_cells = [
+        "".join(cell.get("source", []))
+        for cell in nb["cells"]
+        if cell.get("cell_type") == "code"
+    ]
+    code_source = "\n".join(code_cells)
+    all_source = "\n".join("".join(cell.get("source", [])) for cell in nb["cells"])
+
+    # Security & secrets
+    assert "UserSecretsClient" in code_source
+    assert "HF_TOKEN" in code_source
+    assert re.search(r"hf_[A-Za-z0-9]{20,}", all_source) is None
+
+    # Stage 1: Pool embeddings via Bilge-embedding-1B ("sts"); YKS never uploaded to Kaggle
+    assert "BILGEM-AI/Bilge-embedding-1B" in all_source
+    assert '"sts"' in code_source or "'sts'" in code_source
+    assert "pool_embeddings.npy" in all_source
+    assert "pool_embedding_ids.json" in all_source
+    assert "yks" in all_source.lower()
+
+    # Stage 1b: Public eval embeddings (data/eval/*.jsonl EXCLUDING yks) with strict YKS guard
+    assert "eval_embeddings.npy" in code_source
+    assert "eval_embedding_ids.json" in code_source
+    assert "PUBLIC_EVAL_DIR" in code_source
+    # Must explicitly refuse any path containing 'yks' and never reference data/eval/yks for upload/load
+    assert '"yks" in' in code_source.lower() or "'yks' in" in code_source.lower()
+    assert "raise RuntimeError" in code_source
+    assert "data/eval/yks" not in code_source
+
+    # Stage 2: Easy filter (Bilge-9B-base, direct_answer 5-shot, greedy, max_tokens=16, rp=1.0, vllm)
+    assert "BILGEM-AI/Bilge-9B-base" in all_source
+    assert "repetition_penalty=1.0" in code_source
+    assert 'generation_config="vllm"' in code_source
+    assert "max_tokens=16" in code_source
+    assert "easy_flags.jsonl" in all_source
+
+    # AST check: every build_prompt(...) call must match real build_prompt signature and use mode="direct_answer"
+    from bilgecot.eval.prompts import build_prompt
+
+    valid_params = set(inspect.signature(build_prompt).parameters.keys())
+    build_prompt_calls: list[ast.Call] = []
+    for cell_src in code_cells:
+        cleaned_lines = [
+            "" if ln.lstrip().startswith("!") else ln for ln in cell_src.splitlines()
+        ]
+        tree = ast.parse("\n".join(cleaned_lines))
+        for node in ast.walk(tree):
+            if isinstance(node, ast.Call):
+                fn = node.func
+                name = fn.id if isinstance(fn, ast.Name) else (fn.attr if isinstance(fn, ast.Attribute) else None)
+                if name == "build_prompt":
+                    build_prompt_calls.append(node)
+    assert build_prompt_calls, "Expected at least one build_prompt(...) call in notebook"
+    used_direct_mode = False
+    for call in build_prompt_calls:
+        for kw in call.keywords:
+            assert kw.arg in valid_params, f"Invalid keyword arg {kw.arg!r} for build_prompt"
+            if kw.arg == "mode" and isinstance(kw.value, ast.Constant) and kw.value.value == "direct_answer":
+                used_direct_mode = True
+    assert used_direct_mode, 'Notebook must call build_prompt(..., mode="direct_answer")'
+
+    # Direct-answer stopping & extraction prefix ("Cevap: " + gen)
+    assert 'stop=["\\n"]' in code_source or "stop=['\\n']" in code_source
+    assert '"Cevap: " +' in code_source or "'Cevap: ' +" in code_source or 'f"Cevap: {' in code_source
+
+    # Easy filter must run ONLY on pool_role == "main" and use WebInstruct-tolerant compare_answers
+    assert 'pool_role' in code_source
+    assert '== "main"' in code_source or "== 'main'" in code_source
+    assert "compare_answers(" in code_source
+    assert "webinstruct_rel_tol" in code_source or "rel_tol=" in code_source
+
+    # Missing POOL_INPUT / PUBLIC_EVAL_DIR or 0 eval questions must raise RuntimeError listing /kaggle/input
+    assert "/kaggle/input" in code_source
+    assert "not POOL_INPUT.is_file()" in code_source
+    assert "not PUBLIC_EVAL_DIR.is_dir()" in code_source
+    assert "len(eval_records) == 0" in code_source or "not eval_records" in code_source
+
+    # Final summary cell: produced files, row counts, and domain x source easy-rate breakdown
+    last_code_cell = code_cells[-1]
+    assert "pool_embeddings.npy" in last_code_cell
+    assert "eval_embeddings.npy" in last_code_cell
+    assert "easy_flags.jsonl" in last_code_cell
+    assert "domain" in last_code_cell and "source" in last_code_cell
+

@@ -1,7 +1,7 @@
 # Project data, models, outputs, secrets (never committed)
-data/
-models/
-outputs/
+/data/
+/models/
+/outputs/
 .env
 .env.*
 
