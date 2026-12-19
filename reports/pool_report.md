@@ -1,6 +1,6 @@
 # Faz 3: Soru Havuzu ve Kirlenme Raporu (`reports/pool_report.md`)
 
-- **Git hash:** `8ecdf2d-dirty` · **Seed:** `0` · **Tarih (UTC):** `2026-12-18 11:14:52 UTC`
+- **Git hash:** `5ab9eca-dirty` · **Seed:** `0` · **Tarih (UTC):** `2026-12-19 11:12:43 UTC`
 - **Kapsam dışı / ertelenen kaynaklar (v1):** `AlicanKiraz0/Turkish-CoT-Instruct-Dataset` (lisans: `apache-2.0` — gold yok (tek model cevabı, MiniMax-M3); soru üretici model belirtilmemiş. MiniMax-M3 lisansı ve API şartları çıktıların eğitimde kullanılmasını yasaklamıyor.); `Ethosoft/OpenR1TurkishReasoning` (lisans: `apache-2.0` — A5 ablation'ı için ayrıldı, v1'de yok); `barandinho/turkish-math-rlvr` (lisans: `unknown` — lisansı belirsiz + gemma-3-4b-it pass_rate; RL/AMC ve MATH-500 çıkarımı bu sürümde dışarıda bırakıldı / ertelendi).
 
 > [!WARNING]
@@ -12,18 +12,18 @@
 |---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
 | `barandinho_dapo_math` | 48,559 | 13,148 | 2 | 13,146 | 420 | 0 | 13,119 | 1 | 13,118 | 0 | 12,986 | 12,845 | 12,746 |
 | `barandinho_dapo_math_original` | 9,566 | 9,566 | 2 | 9,564 | 199 | 0 | 6,487 | 0 | 6,487 | 0 | 6,429 | 28 | 28 |
-| `barandinho_webinstruct` | 72,793 | 39,808 | 67 | 39,741 | 6,926 | 6,926 | 32,582 | 397 | 32,185 | 14 | 29,665 | 29,088 | 29,087 |
-| **Toplam** | **130,918** | **62,522** | **71** | **62,451** | **7,545** | **6,926** | **52,188** | **398** | **51,790** | **14** | **49,080** | **41,961** | **41,861** |
+| `barandinho_webinstruct` | 72,793 | 39,808 | 67 | 39,741 | 5,272 | 5,272 | 34,293 | 398 | 33,895 | 14 | 31,360 | 30,728 | 30,727 |
+| **Toplam** | **130,918** | **62,522** | **71** | **62,451** | **5,891** | **5,272** | **53,899** | **399** | **53,500** | **14** | **50,775** | **43,601** | **43,501** |
 
-- **Ana havuz tekilleştirme:** `dropped_exact=6,581` (`dropped_exact_gold_mismatch=93`), `dropped_minhash=538` (`dropped_minhash_gold_mismatch=273`)
+- **Ana havuz tekilleştirme:** `dropped_exact=6,597` (`dropped_exact_gold_mismatch=97`), `dropped_minhash=577` (`dropped_minhash_gold_mismatch=300`)
 
 ## 2. Gold Kaynağı Dağılımı (`gold_source` — Ana Havuz)
 
 | `gold_source` | Soru Sayısı |
 |---|---:|
-| `webinstruct_verified` | 26,956 |
+| `webinstruct_verified` | 28,542 |
 | `dapo_math_17k` | 11,393 |
-| `consensus_boxed` | 3,037 |
+| `consensus_boxed` | 3,091 |
 | `single_verified_boxed` | 475 |
 
 ### Ham Referans–İz Uyum Denetimi (DAPO / WebInstruct Parquet Karşılaştırması)
@@ -32,7 +32,7 @@
 |---|---|---:|---:|---:|---:|---:|---:|---:|
 | `barandinho_dapo_math` | `dapo_math_17k` | 244 | 11,553 | 1,349 | 11,708 | 0 | 89 | 0.75% |
 | `barandinho_dapo_math_original` | `dapo_math_17k` | 79 | 5,288 | 1,037 | 5,290 | 0 | 77 | 1.43% |
-| `barandinho_webinstruct` | `webinstruct_verified` | 37,161 | 0 | 2,580 | 14,804 | 15,461 | 6,896 | 18.56% |
+| `barandinho_webinstruct` | `webinstruct_verified` | 37,161 | 0 | 2,580 | 14,804 | 17,105 | 5,252 | 14.13% |
 
 ### Gold–İz Uyumsuzluk Denetimi (Doğrulanmış İzlerin Hiçbiri `gold` ile Uyuşmayanlar)
 
@@ -43,9 +43,9 @@
 | `barandinho_dapo_math` | `single_verified_boxed` | 46 | 0 | 0.00% |
 | `barandinho_dapo_math_original` | `dapo_math_17k` | 22 | 0 | 0.00% |
 | `barandinho_dapo_math_original` | `single_verified_boxed` | 6 | 0 | 0.00% |
-| `barandinho_webinstruct` | `consensus_boxed` | 1,708 | 0 | 0.00% |
+| `barandinho_webinstruct` | `consensus_boxed` | 1,762 | 0 | 0.00% |
 | `barandinho_webinstruct` | `single_verified_boxed` | 423 | 0 | 0.00% |
-| `barandinho_webinstruct` | `webinstruct_verified` | 26,956 | 0 | 0.00% |
+| `barandinho_webinstruct` | `webinstruct_verified` | 28,542 | 0 | 0.00% |
 
 ## 3. Alan, Kaynak × Alan Çapraz Tablosu ve Bölmeler (`cold` / `rl` / `val`)
 
@@ -55,8 +55,8 @@
 |---|---:|---:|---:|---:|---:|
 | `barandinho_dapo_math` | 12,746 | 0 | 0 | 0 | **12,746** |
 | `barandinho_dapo_math_original` | 28 | 0 | 0 | 0 | **28** |
-| `barandinho_webinstruct` | 10,567 | 18,506 | 13 | 1 | **29,087** |
-| **Toplam** | **23,341** | **18,506** | **13** | **1** | **41,861** |
+| `barandinho_webinstruct` | 10,637 | 20,076 | 13 | 1 | **30,727** |
+| **Toplam** | **23,411** | **20,076** | **13** | **1** | **43,501** |
 
 - **`unmapped_category` sayacı:** `0`
 
@@ -66,7 +66,7 @@
 
 | Bölme (`split`) | Soru Sayısı |
 |---|---:|
-| `cold` | 40,361 |
+| `cold` | 42,001 |
 | `rl` | 1,000 |
 | `val` | 500 |
 

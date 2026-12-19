@@ -324,6 +324,12 @@ def test_answers_equal_cases(
         (r"3.84 \times 10^{15} s^{-1}", "3.8e15 s^(-1)", "float", "barandinho_webinstruct", 0.01, True),
         ("148 m/s^2", "148.1 m/s^2", "float", "barandinho_webinstruct", 0.01, True),
         ("1.2 m/s^2", r"1.20 \text{ m/s}^2", "float", "barandinho_webinstruct", 0.01, True),
+        (r"5.62 \times 10^{-3} \, \mathrm{M}", "0.00563 M", "float", "barandinho_webinstruct", 0.01, True),
+        (r"6.03 \times 10^{5}\ \text{N/C}", "6.02e5 N/C", "float", "barandinho_webinstruct", 0.01, True),
+        (r"24.5\,\mu\text{C}", "24.4 μC", "float", "barandinho_webinstruct", 0.01, True),
+        (r"18.62 \text{ gün}", "18.6 days", "float", "barandinho_webinstruct", 0.01, True),
+        (r"7.80\,\text{C}", "7.8000096 C", "float", "barandinho_webinstruct", 0.01, True),
+        (r"2.86 \times 10^{4} \text{ mol}", r"$2.85 \times 10^4$ moles", "float", "barandinho_webinstruct", 0.01, True),
         # Round 6: algebraic expressions / equations MUST NOT strip trailing math as units (all False!)
         ("2 x^3 - 1", "2 x^2 + 3", "expr", "barandinho_webinstruct", 0.01, False),
         (r"3\cos(x)", r"3\sin(x)", "expr", "barandinho_webinstruct", 0.01, False),

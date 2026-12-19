@@ -875,7 +875,7 @@ _PHYS_SCI_RE = re.compile(
 )
 _PHYS_ASSIGN_PREFIX_RE = re.compile(r"^\s*(?:\\?[A-Za-z][A-Za-z0-9_{}^\\]*)\s*=\s*")
 _PHYS_LEADING_NUM_RE = re.compile(
-    r"^\s*[$₺€£]?\s*(-?(?:\d{1,3}(?:,\d{3})+(?:\.\d+)?|\d{1,3}(?:\.\d{3})+(?:,\d+)?|\d+(?:[.,]\d+)?))\s*(%?)"
+    r"^\s*[$₺€£]?\s*(-?(?:\d{1,3}(?:,\d{3})+(?:\.\d+)?(?!\d)|\d{1,3}(?:\.\d{3})+(?:,\d+)?(?!\d)|\d+(?:[.,]\d+)?))\s*(%?)"
 )
 _PHYS_LEADING_LATEX_FRAC_RE = re.compile(
     r"^\s*(-?\\(?:d|t)?frac\{\s*-?\d+(?:\.\d+)?\s*\}\{\s*-?\d+(?:\.\d+)?\s*\})"
@@ -894,7 +894,7 @@ _PHYS_EXP_RE = re.compile(r"\^\s*(?:\{\s*[+-]?\d+\s*\}|\(\s*[+-]?\d+\s*\)|[+-]?\
 # Recognized physical unit tokens (case-sensitive SI symbols + multi-char unit names)
 _KNOWN_SI_UNIT_TOKENS: frozenset[str] = frozenset(
     {
-        "m", "km", "cm", "mm", "dm", "um", "µm", "μm", "nm", "pm", "fm", "mi", "ft", "in", "yd", "Å",
+        "m", "km", "cm", "mm", "dm", "um", "µm", "μm", "nm", "pm", "fm", "mi", "ft", "in", "inch", "inches", "inç", "yd", "Å",
         "s", "sec", "ms", "us", "µs", "μs", "ns", "ps", "min", "hr", "hrs", "h", "day", "days", "yr", "yrs",
         "g", "kg", "mg", "ug", "µg", "μg", "lb", "lbs", "oz", "amu", "u", "Da", "kDa",
         "mol", "mmol", "kmol", "umol", "µmol", "μmol", "M", "mM", "uM", "µM", "μM", "nM",
@@ -918,8 +918,8 @@ _KNOWN_LOWER_UNIT_WORDS: frozenset[str] = frozenset(
         "photons", "photon", "atoms", "atom", "molecules", "molecule",
         "ions", "ion", "muons", "muon", "particles", "particle",
         "meters", "metres", "meter", "metre", "seconds", "second", "saniye",
-        "minutes", "minute", "dakika", "hours", "hour", "saat", "days", "gün",
-        "years", "year", "yıl", "grams", "gram", "kilograms", "kilogram",
+        "minutes", "minute", "dakika", "hours", "hour", "saat", "days", "day", "gün",
+        "years", "year", "yıl", "inches", "inch", "inç", "grams", "gram", "kilograms", "kilogram",
         "liters", "litres", "liter", "litre", "newtons", "newton",
         "joules", "joule", "watts", "watt", "volts", "volt", "amperes", "ampere", "amper",
         "kelvin", "kelvins", "celsius", "fahrenheit", "degrees", "degree", "derece",
@@ -986,15 +986,18 @@ def _looks_like_unit_suffix(rest: str) -> bool:
         return False
     # Remove degree markers and LaTeX spacing/multiplication commands
     unwrapped = _PHYS_DEG_RE.sub(" ", unwrapped)
-    unwrapped = re.sub(r"\\(?:cdot|times|rm|left|right|[,;!]|quad|qquad)", " ", unwrapped)
+    unwrapped = re.sub(r"\\mu\b", "μ", unwrapped)
+    unwrapped = unwrapped.replace("µ", "μ")
+    unwrapped = re.sub(r"μ\s+([A-Za-z])", r"μ\1", unwrapped)
+    unwrapped = re.sub(r"\\(?:cdot|times|rm|left|right|[,;! ]|quad|qquad)", " ", unwrapped)
     # Any remaining backslash command means non-unit LaTeX (e.g. \pi, \alpha, \frac)
     if "\\" in unwrapped:
         return False
     # Check that remaining punctuation is only unit separators
-    if re.search(r"[^A-Za-zµμΩÅ°%$₺€£0-9\s/·*.()]", unwrapped):
+    if re.search(r"[^A-Za-zÇĞİÖŞÜçğıöşüµμΩÅ°%$₺€£0-9\s/·*.()]", unwrapped):
         return False
     # Standalone digits outside exponents are not units (except e.g. already stripped ^2)
-    alpha_tokens = re.findall(r"[A-Za-zµμΩÅ]+", unwrapped)
+    alpha_tokens = re.findall(r"[A-Za-zÇĞİÖŞÜçğıöşüµμΩÅ]+", unwrapped)
     if not alpha_tokens:
         # Pure symbols like "%", "°", "$" are valid units
         return bool(re.search(r"[%°$₺€£]", unwrapped) or not unwrapped.strip())
@@ -1007,7 +1010,10 @@ def _canonicalize_unit_suffix(rest: str) -> str | None:
     if not r:
         return None
     u = _unwrap_text_blocks(r)
-    u = re.sub(r"\\(?:rm|left|right|[,;!]|quad|qquad)", " ", u)
+    u = re.sub(r"\\mu\b", "μ", u)
+    u = u.replace("µ", "μ")
+    u = re.sub(r"μ\s+([A-Za-z])", r"μ\1", u)
+    u = re.sub(r"\\(?:rm|left|right|[,;! ]|quad|qquad)", " ", u)
     u = u.replace("\\cdot", "*").replace("·", "*").replace("×", "*")
     u = u.replace("²", "^2").replace("³", "^3")
     # Degree / temperature canonicalization
@@ -1026,6 +1032,11 @@ def _canonicalize_unit_suffix(rest: str) -> str | None:
     # Normalize common unit word aliases (word-boundary safe)
     aliases = (
         (r"\bsec\b|\bseconds?\b|\bsaniye\b", "s"),
+        (r"\bdays?\b|\bgün\b", "day"),
+        (r"\bhours?\b|\bhrs?\b|\bsaat\b", "hr"),
+        (r"\bminutes?\b|\bdakika\b", "min"),
+        (r"\byears?\b|\byrs?\b|\byıl\b", "yr"),
+        (r"\binches\b|\binch\b|\binç\b", "in"),
         (r"\bmetres?\b|\bmeters?\b|\bmetre\b", "m"),
         (r"\blitres?\b|\bliters?\b|\blitre\b", "L"),
         (r"\bkilograms?\b|\bkilogram\b", "kg"),
@@ -1100,9 +1111,12 @@ def _parse_physical_with_meta(
         raise ValueError(f"Unsupported number_locale: {number_locale!r} (expected 'tr' or 'en')")
     if not raw:
         return None
-    s = _strip_latex_wrappers(str(raw).strip())
+    # Unwrap inline $...$ pairs BEFORE _strip_latex_wrappers (e.g. "$2.85 \times 10^4$ moles")
+    raw_unwrapped = re.sub(r"\$([^$]+)\$", r"\1", str(raw).strip())
+    s = _strip_latex_wrappers(raw_unwrapped)
     s = re.sub(r"\\(?:left|right)\b", "", s)
-    s = re.sub(r"\\[,;!]|\\quad|\\qquad|\\approx|\\sim|~", " ", s)
+    s = re.sub(r"\\mu\b", "μ", s)
+    s = re.sub(r"\\[,;! ]|\\quad|\\qquad|\\approx|\\sim|~", " ", s)
     s = s.strip().rstrip(".,;")
     if not s:
         return None
