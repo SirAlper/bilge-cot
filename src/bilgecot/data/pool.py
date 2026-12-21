@@ -209,12 +209,56 @@ _EN_SENTENCE_CUES = frozenset(
 _SINGLE_TEXT_GOLD_RE = re.compile(r"^\\text\{\s*[A-Za-zÇĞİÖŞÜçğıöşü0-9()\-]{1,24}\s*\}$")
 
 
-def clean_question_text(text: str) -> str:
-    """Normalize WebInstruct markup (`{eq}...{/eq}` and `#...#`) to LaTeX `$...$`."""
+_FORMFEED_LATEX_RE = re.compile(r"\x0c([A-Za-z]+)")
+_CONTROL_CHARS_RE = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f-\x9f]")
+_TRACE_TEXT_FIELDS = ("reasoning_content", "final_answer", "content", "solution", "thought", "response")
+
+
+def clean_control_chars_with_stats(text: str) -> tuple[str, dict[str, int]]:
+    """Restore `\\x0c<letters>` -> `\\f<letters>` and drop other control chars (keep \\n and \\t)."""
     if not text:
-        return ""
-    cleaned = _EQ_TAG_RE.sub(lambda m: f"${m.group(1).strip()}$", text)
+        return "", {"fixed_formfeed": 0, "removed_control_chars": 0}
+    fixed, n_ff = _FORMFEED_LATEX_RE.subn(r"\\f\1", text)
+    cleaned, n_ctrl = _CONTROL_CHARS_RE.subn("", fixed)
+    return cleaned, {"fixed_formfeed": n_ff, "removed_control_chars": n_ctrl}
+
+
+def clean_question_text_with_stats(text: str) -> tuple[str, dict[str, int]]:
+    """Restore `\\x0c<letters>` -> `\\f<letters>`, drop other control chars (keep \\n/\\t), and normalize markup."""
+    if not text:
+        return "", {"fixed_formfeed": 0, "removed_control_chars": 0}
+    cleaned, stats = clean_control_chars_with_stats(text)
+    cleaned = _EQ_TAG_RE.sub(lambda m: f"${m.group(1).strip()}$", cleaned)
     cleaned = _HASH_MATH_RE.sub(lambda m: f"${m.group(1).strip()}$", cleaned)
+    return cleaned, stats
+
+
+def clean_traces_control_chars(
+    traces: list[dict[str, Any]],
+) -> tuple[list[dict[str, Any]], dict[str, int]]:
+    """Apply `clean_control_chars_with_stats` to text fields inside each trace dict (non-mutating)."""
+    tot_ff = 0
+    tot_ctrl = 0
+    cleaned_traces: list[dict[str, Any]] = []
+    for tr in traces:
+        copy = dict(tr)
+        for field in _TRACE_TEXT_FIELDS:
+            val = copy.get(field)
+            if isinstance(val, str) and val:
+                new_val, st = clean_control_chars_with_stats(val)
+                copy[field] = new_val
+                tot_ff += st["fixed_formfeed"]
+                tot_ctrl += st["removed_control_chars"]
+        cleaned_traces.append(copy)
+    return cleaned_traces, {
+        "trace_fixed_formfeed": tot_ff,
+        "trace_removed_control_chars": tot_ctrl,
+    }
+
+
+def clean_question_text(text: str) -> str:
+    """Normalize control chars and WebInstruct markup (`{eq}...{/eq}` and `#...#`) to LaTeX `$...$`."""
+    cleaned, _ = clean_question_text_with_stats(text)
     return cleaned
 
 
@@ -1396,6 +1440,149 @@ def compute_gold_trace_disagreement(
     return rows
 
 
+def load_easy_flags(path: str | Path) -> dict[str, dict[str, Any]]:
+    """Load Kaggle `easy_flags.jsonl` keyed by record `id`.
+
+    Validates non-empty `id`, strict boolean `easy`, and uniqueness (raises ValueError on duplicates).
+    """
+    flags: dict[str, dict[str, Any]] = {}
+    with Path(path).open("r", encoding="utf-8") as fh:
+        for line_no, raw in enumerate(fh, start=1):
+            s = raw.strip()
+            if not s:
+                continue
+            row = json.loads(s)
+            rid = str(row.get("id") or "").strip()
+            if not rid:
+                raise ValueError(f"Line {line_no} in {path} is missing a non-empty 'id'.")
+            if rid in flags:
+                raise ValueError(f"Found duplicate id {rid!r} at line {line_no} in {path}.")
+            easy_val = row.get("easy")
+            if not isinstance(easy_val, bool):
+                raise ValueError(
+                    f"Line {line_no} (id={rid!r}) in {path} must have bool 'easy', got {easy_val!r}."
+                )
+            flags[rid] = {
+                "easy_raw": easy_val,
+                "easy_pred": row.get("pred"),
+            }
+    return flags
+
+
+def apply_easy_flags(
+    main_records: list[dict[str, Any]],
+    easy_flags: dict[str, dict[str, Any]],
+    *,
+    trans_records: list[dict[str, Any]] | None = None,
+    easy_rel_tol: float = 0.0001,
+    easy_max_missing: int = 200,
+) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+    """Recompute `easy` locally using `compare_answers(..., rel_tol=easy_rel_tol)`.
+
+    - Keeps Kaggle's original decision in `easy_raw`.
+    - Sets `easy = None` and `easy_reason = "choice_single_guess"` when `answer_type == "choice"`.
+    - Sets `easy = None` and `easy_reason = "no_flag"` for IDs absent from `easy_flags`,
+      raising `ValueError` if missing count exceeds `easy_max_missing`.
+    - Nulls `easy`, `easy_raw`, `easy_pred`, `easy_reason` on `translation_ablation` records.
+    - Never deletes records.
+    """
+    missing = [str(r["id"]) for r in main_records if str(r["id"]) not in easy_flags]
+    if len(missing) > easy_max_missing:
+        preview = ", ".join(missing[:5])
+        raise ValueError(
+            f"{len(missing)} pool record IDs missing from easy_flags exceeds easy_max_missing={easy_max_missing} (e.g. {preview})."
+        )
+
+    tagged_main: list[dict[str, Any]] = []
+    for rec in main_records:
+        copy = dict(rec)
+        rid = str(copy["id"])
+        if rid not in easy_flags:
+            copy["easy"] = None
+            copy["easy_raw"] = None
+            copy["easy_pred"] = None
+            copy["easy_reason"] = "no_flag"
+            tagged_main.append(copy)
+            continue
+        entry = easy_flags[rid]
+        raw_val = entry.get("easy_raw", entry.get("easy"))
+        pred_val = entry.get("easy_pred")
+        copy["easy_raw"] = bool(raw_val)
+        copy["easy_pred"] = pred_val
+        atype = str(copy.get("answer_type") or "expr").strip().lower()
+        if atype == "choice":
+            copy["easy"] = None
+            copy["easy_reason"] = "choice_single_guess"
+        else:
+            gold_val = copy.get("gold")
+            copy["easy"] = bool(
+                pred_val is not None
+                and gold_val is not None
+                and compare_answers(
+                    str(pred_val),
+                    str(gold_val),
+                    answer_type=atype,
+                    source=copy.get("source"),
+                    rel_tol=easy_rel_tol,
+                )
+            )
+            copy["easy_reason"] = None
+        tagged_main.append(copy)
+
+    tagged_trans: list[dict[str, Any]] = []
+    for rec in trans_records or []:
+        copy = dict(rec)
+        copy["easy"] = None
+        copy["easy_raw"] = None
+        copy["easy_pred"] = None
+        copy["easy_reason"] = None
+        tagged_trans.append(copy)
+
+    return tagged_main, tagged_trans
+
+
+def compute_easy_rate_stats(records: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Aggregate `easy_raw`, recomputed `easy`, `choice`->`None`, and `no_flag` counts by `(domain, source)`."""
+    # [total, choice_none, no_flag, easy_raw, easy_new]
+    buckets: dict[tuple[str, str], list[int]] = defaultdict(lambda: [0, 0, 0, 0, 0])
+    for rec in records:
+        has_raw = isinstance(rec.get("easy_raw"), bool)
+        has_new = isinstance(rec.get("easy"), bool)
+        reason = rec.get("easy_reason")
+        is_choice_none = rec.get("easy") is None and reason == "choice_single_guess"
+        is_no_flag = rec.get("easy") is None and reason == "no_flag"
+        if not (has_raw or has_new or is_choice_none or is_no_flag):
+            continue
+        key = (str(rec.get("domain") or "unknown"), str(rec.get("source") or "unknown"))
+        buckets[key][0] += 1
+        if is_choice_none:
+            buckets[key][1] += 1
+        if is_no_flag:
+            buckets[key][2] += 1
+        if rec.get("easy_raw") is True:
+            buckets[key][3] += 1
+        if rec.get("easy") is True:
+            buckets[key][4] += 1
+
+    rows: list[dict[str, Any]] = []
+    for (dom, src), (tot, choice_none, no_flag_cnt, easy_raw_cnt, easy_cnt) in sorted(buckets.items()):
+        evaluated = tot - choice_none - no_flag_cnt
+        rows.append(
+            {
+                "domain": dom,
+                "source": src,
+                "total": tot,
+                "choice_none": choice_none,
+                "no_flag": no_flag_cnt,
+                "evaluated": evaluated,
+                "easy_raw": easy_raw_cnt,
+                "easy": easy_cnt,
+                "easy_rate": (easy_cnt / evaluated) if evaluated else 0.0,
+            }
+        )
+    return rows
+
+
 def render_pool_report(
     *,
     source_stats: dict[str, dict[str, int]],
@@ -1413,6 +1600,9 @@ def render_pool_report(
     deferred_sources: list[dict[str, Any]] | None = None,
     source_domain_counts: dict[str, dict[str, int]] | None = None,
     unmapped_category_counts: dict[str, int] | None = None,
+    easy_rate_stats: list[dict[str, Any]] | None = None,
+    easy_keep_fraction: float | None = None,
+    easy_rel_tol: float | None = None,
     translation_stats: dict[str, Any] | None = None,
     translation_dedup_stats: dict[str, Any] | None = None,
     translation_gold_source_counts: dict[str, int] | None = None,
@@ -1447,14 +1637,18 @@ def render_pool_report(
         [
             "## 1. Kaynak × Filtre Sayım Tablosu (Ana Havuz — Soru Düzeyinde)",
             "",
-            "| Kaynak | Ham Satır | Gruplu Soru | `broken_markup` | Lisans | `id_match_rejected_trace_conflict` | `webinstruct_ref_trace_conflict` | Gold Çözülen | `unverifiable_gold` | Doğrulanabilir | `answer_leak` | Çoklu Alt Soru Sonrası | Tekilleştirme Sonrası | Kirlenme Sonrası |",
-            "|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|",
+            "| Kaynak | Ham Satır | Gruplu Soru | `fixed_formfeed` | `removed_control_chars` | `trace_fixed_formfeed` | `trace_removed_control_chars` | `broken_markup` | Lisans | `id_match_rejected_trace_conflict` | `webinstruct_ref_trace_conflict` | Gold Çözülen | `unverifiable_gold` | Doğrulanabilir | `answer_leak` | Çoklu Alt Soru Sonrası | Tekilleştirme Sonrası | Kirlenme Sonrası |",
+            "|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|",
         ]
     )
     totals: Counter[str] = Counter()
     keys = [
         "raw_rows",
         "questions",
+        "fixed_formfeed",
+        "removed_control_chars",
+        "trace_fixed_formfeed",
+        "trace_removed_control_chars",
         "broken_markup",
         "after_license",
         "id_match_rejected_trace_conflict",
@@ -1595,19 +1789,63 @@ def render_pool_report(
         lines.append(f"| `{sp}` | {int(split_counts.get(sp, 0)):,} |")
     lines.append("")
 
+    if easy_rate_stats:
+        keep_frac_txt = f"{float(easy_keep_fraction):.2f}" if easy_keep_fraction is not None else "1.00"
+        tol_txt = f"{float(easy_rel_tol):g}" if easy_rel_tol is not None else "0.0001"
+        lines.extend(
+            [
+                "### Kolay Soru (`easy=true`) Oranları (`domain` × `source`)",
+                "",
+                f"- **`easy_keep_fraction`:** `{keep_frac_txt}` · **`easy_rel_tol`:** `{tol_txt}` (`easy=true` kayıtlar havuzdan silinmedi, yalnızca yerelde yeniden hesaplanıp işaretlendi; `answer_type=choice` kayıtlarında `easy=None` / `choice_single_guess`.)",
+                "",
+                "| Alan (`domain`) | Kaynak | Toplam | `choice`→`None` | `no_flag` | Değerlendirilen | `easy_raw` | `easy` (yeni) | Oran |",
+                "|---|---|---:|---:|---:|---:|---:|---:|---:|",
+            ]
+        )
+        tot_n = 0
+        tot_ch = 0
+        tot_nf = 0
+        tot_ev = 0
+        tot_raw = 0
+        tot_e = 0
+        for row in easy_rate_stats:
+            n = int(row["total"])
+            ch = int(row.get("choice_none", 0))
+            nf = int(row.get("no_flag", 0))
+            ev = int(row.get("evaluated", n - ch - nf))
+            er = int(row.get("easy_raw", 0))
+            e = int(row["easy"])
+            tot_n += n
+            tot_ch += ch
+            tot_nf += nf
+            tot_ev += ev
+            tot_raw += er
+            tot_e += e
+            rate_pct = 100.0 * float(row["easy_rate"])
+            lines.append(
+                f"| `{row['domain']}` | `{row['source']}` | {n:,} | {ch:,} | {nf:,} | {ev:,} | {er:,} | {e:,} | {rate_pct:.2f}% |"
+            )
+        overall_pct = (100.0 * tot_e / tot_ev) if tot_ev else 0.0
+        lines.append(
+            f"| **Toplam** | | **{tot_n:,}** | **{tot_ch:,}** | **{tot_nf:,}** | **{tot_ev:,}** | **{tot_raw:,}** | **{tot_e:,}** | **{overall_pct:.2f}%** |"
+        )
+        lines.append("")
+
     # 4. Translation Ablation Pool (if present)
     if translation_stats:
         lines.extend(
             [
                 "## 4. Çeviri Ablation Havuzu (Ayrı Tutulur — `S1K-trans` / A5)",
                 "",
-                "| Kaynak | Ham Satır | `broken_markup` | Gold Çözülen | `unverifiable_gold` | Doğrulanabilir | `answer_leak` | Tekilleştirme Sonrası | Kirlenme Sonrası |",
-                "|---|---:|---:|---:|---:|---:|---:|---:|---:|",
+                "| Kaynak | Ham Satır | `fixed_formfeed` | `removed_control_chars` | `trace_fixed_formfeed` | `trace_removed_control_chars` | `broken_markup` | Gold Çözülen | `unverifiable_gold` | Doğrulanabilir | `answer_leak` | Tekilleştirme Sonrası | Kirlenme Sonrası |",
+                "|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|",
             ]
         )
         for src, st in translation_stats.items():
             lines.append(
-                f"| `{src}` | {int(st.get('raw_rows', 0)):,} | {int(st.get('broken_markup', 0)):,} | "
+                f"| `{src}` | {int(st.get('raw_rows', 0)):,} | {int(st.get('fixed_formfeed', 0)):,} | "
+                f"{int(st.get('removed_control_chars', 0)):,} | {int(st.get('trace_fixed_formfeed', 0)):,} | "
+                f"{int(st.get('trace_removed_control_chars', 0)):,} | {int(st.get('broken_markup', 0)):,} | "
                 f"{int(st.get('after_gold', 0)):,} | {int(st.get('unverifiable_gold', 0)):,} | "
                 f"{int(st.get('after_verifiable', 0)):,} | {int(st.get('answer_leak', 0)):,} | "
                 f"{int(st.get('after_dedup', 0)):,} | {int(st.get('after_decontam', 0)):,} |"
@@ -1631,7 +1869,8 @@ def render_pool_report(
                 f"- **Çeviri havuzu kirlenme elenen:** `{translation_decontam_stats.get('flagged_total', 0)}` "
                 f"(13-gram: `{translation_decontam_stats.get('flagged_ngram', 0)}`, "
                 f"sayı imzası: `{translation_decontam_stats.get('flagged_number_signature', 0)}`, "
-                f"anlamsal kosinüs: `{translation_decontam_stats.get('flagged_semantic', 0)}`)"
+                f"anlamsal kosinüs: `{translation_decontam_stats.get('flagged_semantic', 0)}`, "
+                f"`manual_review`: `{translation_decontam_stats.get('flagged_manual_review', 0)}`)"
             )
         lines.append("")
 
@@ -1643,7 +1882,8 @@ def render_pool_report(
             f"- **Ana havuz elenen:** `{decontam_stats.get('flagged_total', 0)}` "
             f"(13-gram: `{decontam_stats.get('flagged_ngram', 0)}`, "
             f"sayı imzası: `{decontam_stats.get('flagged_number_signature', 0)}`, "
-            f"anlamsal kosinüs: `{decontam_stats.get('flagged_semantic', 0)}`)",
+            f"anlamsal kosinüs: `{decontam_stats.get('flagged_semantic', 0)}`, "
+            f"`manual_review`: `{decontam_stats.get('flagged_manual_review', 0)}`)",
             f"- **YKS durumu:** {'✅ Tarandı' if yks_present else f'⏳ {YKS_PENDING_WARNING}'}",
             "",
             "| Eval Dosyası (`data/eval/`) | SHA-256 |",

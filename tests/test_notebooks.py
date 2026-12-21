@@ -163,9 +163,32 @@ def test_kaggle_pool_filters_notebook_structure_and_rules() -> None:
     assert "HF_TOKEN" in code_source
     assert re.search(r"hf_[A-Za-z0-9]{20,}", all_source) is None
 
+    # Config check: configs/pool.yaml defines embedding settings (single source of truth)
+    from bilgecot.data.pool import load_yaml_config
+
+    pool_cfg = load_yaml_config("configs/pool.yaml")
+    emb_cfg = pool_cfg["embedding"]
+    assert emb_cfg["model_id"] == "BILGEM-AI/Bilge-embedding-1B"
+    assert emb_cfg["prompt_name"] == "sts"
+    assert emb_cfg["max_seq_length"] == 512
+    assert emb_cfg["batch_size"] == 16
+    assert emb_cfg["trust_remote_code"] is True
+
     # Stage 1: Pool embeddings via Bilge-embedding-1B ("sts"); YKS never uploaded to Kaggle
     assert "BILGEM-AI/Bilge-embedding-1B" in all_source
-    assert '"sts"' in code_source or "'sts'" in code_source
+    assert '"sts"' in all_source or "'sts'" in all_source
+    assert "load_yaml_config" in code_source
+    assert '["embedding"]' in code_source or ".get(\"embedding\")" in code_source or ".get('embedding')" in code_source
+    assert "EMB_TRUST_REMOTE_CODE" in code_source
+    assert "trust_remote_code=EMB_TRUST_REMOTE_CODE" in code_source
+    assert "emb_model.max_seq_length = EMB_MAX_SEQ_LENGTH" in code_source
+    assert "batch_size=EMB_BATCH_SIZE" in code_source
+    assert "prompt_name=EMB_PROMPT_NAME" in code_source
+    assert "batch_size=32" not in code_source
+    assert "np.isfinite(" in code_source
+    assert "pool_truncated_count" in code_source
+    assert "eval_truncated_count" in code_source
+    assert "emb_model.tokenizer" in code_source
     assert "pool_embeddings.npy" in all_source
     assert "pool_embedding_ids.json" in all_source
     assert "yks" in all_source.lower()
@@ -221,16 +244,161 @@ def test_kaggle_pool_filters_notebook_structure_and_rules() -> None:
     assert "compare_answers(" in code_source
     assert "webinstruct_rel_tol" in code_source or "rel_tol=" in code_source
 
-    # Missing POOL_INPUT / PUBLIC_EVAL_DIR or 0 eval questions must raise RuntimeError listing /kaggle/input
+    # Dynamic /kaggle/input discovery via _find_one(name) using rglob (exact 1 match else RuntimeError)
     assert "/kaggle/input" in code_source
-    assert "not POOL_INPUT.is_file()" in code_source
-    assert "not PUBLIC_EVAL_DIR.is_dir()" in code_source
+    assert "def _find_one(" in code_source
+    assert "KAGGLE_INPUT_ROOT.rglob(" in code_source
+    assert "len(matches) != 1" in code_source
+    assert 'POOL_INPUT = _find_one("pool_questions_for_kaggle.jsonl")' in code_source
+    assert 'PUBLIC_EVAL_DIR = _find_one("gsm8k_tr.jsonl").parent' in code_source
+    assert "bilge-pool-v1" not in code_source
+    assert "bilge-public-eval" not in code_source
     assert "len(eval_records) == 0" in code_source or "not eval_records" in code_source
 
-    # Final summary cell: produced files, row counts, and domain x source easy-rate breakdown
+    # Install line must include datasketch (used by bilgecot.data.pool)
+    pip_lines = [
+        line.strip()
+        for c in code_cells
+        for line in c.splitlines()
+        if "pip install" in line and not line.strip().startswith("#")
+    ]
+    assert "datasketch" in "\n".join(pip_lines)
+
+    # Final summary cell: produced files, row counts, truncation counts, and domain x source easy-rate breakdown
     last_code_cell = code_cells[-1]
     assert "pool_embeddings.npy" in last_code_cell
     assert "eval_embeddings.npy" in last_code_cell
     assert "easy_flags.jsonl" in last_code_cell
+    assert "pool_truncated_count" in last_code_cell
+    assert "eval_truncated_count" in last_code_cell
     assert "domain" in last_code_cell and "source" in last_code_cell
+
+
+def test_all_third_party_imports_declared_in_pyproject_or_notebooks() -> None:
+    """Every third-party import in src/bilgecot/ must be a DIRECT pyproject dependency.
+
+    Each notebook's imports must be in pyproject.toml dependencies or that SAME notebook's pip lines.
+    """
+    import importlib.metadata as md
+    import sys
+    import tomllib
+
+    pyproject = tomllib.loads(Path("pyproject.toml").read_text(encoding="utf-8"))
+    raw_deps = pyproject["project"]["dependencies"]
+
+    def _norm_pkg(name: str) -> str:
+        return re.sub(r"[-_.]+", "-", name).lower().strip()
+
+    # Direct pyproject deps ONLY (used strictly for src/bilgecot)
+    direct_pkgs: set[str] = set()
+    for dep in raw_deps:
+        pkg = re.split(r"[\s\[;<>=!~]", dep, maxsplit=1)[0]
+        if pkg:
+            direct_pkgs.add(_norm_pkg(pkg))
+
+    # Direct + transitive non-extra deps (allowed alongside each notebook's OWN pip lines)
+    pyproject_with_transitive: set[str] = set(direct_pkgs)
+    queue: list[str] = list(direct_pkgs)
+    seen_meta: set[str] = set()
+    while queue:
+        cur = queue.pop()
+        if cur in seen_meta:
+            continue
+        seen_meta.add(cur)
+        try:
+            reqs = md.requires(cur) or []
+        except md.PackageNotFoundError:
+            continue
+        for req in reqs:
+            if "extra ==" in req or "extra==" in req:
+                continue
+            rpkg = re.split(r"[\s\[;<>=!~]", req, maxsplit=1)[0]
+            if rpkg:
+                rn = _norm_pkg(rpkg)
+                if rn not in pyproject_with_transitive:
+                    pyproject_with_transitive.add(rn)
+                    queue.append(rn)
+
+    # Collect imports and pip packages PER notebook (never leak pip pkgs across notebooks)
+    per_nb_pip: dict[str, set[str]] = {}
+    nb_imports: dict[str, set[str]] = {}
+    for nb_path in sorted(Path("notebooks").glob("*.ipynb")):
+        nb = json.loads(nb_path.read_text(encoding="utf-8"))
+        mods: set[str] = set()
+        pip_pkgs: set[str] = set()
+        for cell in nb.get("cells", []):
+            if cell.get("cell_type") != "code":
+                continue
+            src = "".join(cell.get("source", []))
+            for line in src.splitlines():
+                ls = line.strip()
+                if "pip install" in ls and not ls.startswith("#"):
+                    for tok in re.findall(r'"([^"]+)"|\'([^\']+)\'|([^\s]+)', ls.split("pip install", 1)[1]):
+                        raw_tok = tok[0] or tok[1] or tok[2]
+                        if not raw_tok or raw_tok.startswith("-"):
+                            continue
+                        pkg = re.split(r"[\s\[;<>=!~]", raw_tok, maxsplit=1)[0]
+                        if pkg:
+                            pip_pkgs.add(_norm_pkg(pkg))
+            cleaned = "\n".join("" if ln.lstrip().startswith("!") else ln for ln in src.splitlines())
+            tree = ast.parse(cleaned)
+            for node in ast.walk(tree):
+                if isinstance(node, ast.Import):
+                    for alias in node.names:
+                        mods.add(alias.name.split(".", 1)[0])
+                elif isinstance(node, ast.ImportFrom) and node.level == 0 and node.module:
+                    mods.add(node.module.split(".", 1)[0])
+        per_nb_pip[nb_path.name] = pip_pkgs
+        nb_imports[nb_path.name] = mods
+
+    src_imports: set[str] = set()
+    for py_path in sorted(Path("src/bilgecot").rglob("*.py")):
+        tree = ast.parse(py_path.read_text(encoding="utf-8"))
+        for node in ast.walk(tree):
+            if isinstance(node, ast.Import):
+                for alias in node.names:
+                    src_imports.add(alias.name.split(".", 1)[0])
+            elif isinstance(node, ast.ImportFrom) and node.level == 0 and node.module:
+                src_imports.add(node.module.split(".", 1)[0])
+
+    exempt = set(sys.stdlib_module_names) | {
+        "bilgecot",
+        "kaggle_secrets",
+        "vllm",
+        "torch",
+        "mlx",
+        "mlx_lm",
+    }
+    import_to_dist = {
+        "yaml": "pyyaml",
+        "math_verify": "math-verify",
+        "lingua": "lingua-language-detector",
+        "sentence_transformers": "sentence-transformers",
+        "huggingface_hub": "huggingface-hub",
+        "mlx_lm": "mlx-lm",
+    }
+
+    assert "pyarrow" in direct_pkgs
+    assert "sympy" in direct_pkgs
+
+    missing: list[str] = []
+    # 1. src/bilgecot imports MUST be DIRECT dependencies in pyproject.toml (no transitive credit)
+    for mod in sorted(src_imports):
+        if mod in exempt or mod.startswith("_"):
+            continue
+        dist = _norm_pkg(import_to_dist.get(mod, mod))
+        if dist not in direct_pkgs:
+            missing.append(f"src/bilgecot (direct dep required): {mod} (expected dist {dist!r})")
+
+    # 2. Each notebook's imports must be in pyproject.toml OR that SAME notebook's pip install lines
+    for nb_name, mods in sorted(nb_imports.items()):
+        allowed = pyproject_with_transitive | per_nb_pip[nb_name]
+        for mod in sorted(mods):
+            if mod in exempt or mod.startswith("_"):
+                continue
+            dist = _norm_pkg(import_to_dist.get(mod, mod))
+            if dist not in allowed:
+                missing.append(f"{nb_name}: {mod} (expected dist {dist!r})")
+
+    assert not missing, "Undeclared third-party imports:\n" + "\n".join(missing)
 

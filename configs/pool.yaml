@@ -113,9 +113,20 @@ filters:
   reject_broken_markup: true
   reject_answer_leak: true
   reject_multi_subquestion: true
+  easy_rel_tol: 0.0001  # Yerel easy yeniden hesaplama toleransı (gold eşleştirmedeki webinstruct_rel_tol'dan ayrı)
+  easy_max_missing: 200  # easy_flags içinde eksik id sayısı bunu aşarsa hata ver
+  easy_keep_fraction: 1.0  # Faz 4'te ayarlanacak; şimdilik easy=true kayıtlar silinmez, yalnızca işaretlenir
   minhash_threshold: 0.8
   minhash_num_perm: 128
   minhash_shingle_size: 5
+
+# Embedding çıkarımı ayarları (havuz ve eval için aynı ayarlar)
+embedding:
+  model_id: "BILGEM-AI/Bilge-embedding-1B"
+  prompt_name: "sts"
+  max_seq_length: 512
+  batch_size: 16
+  trust_remote_code: true
 
 # Değerlendirme setleriyle kirlenme kontrolü
 decontam:
@@ -124,10 +135,15 @@ decontam:
   number_overlap_min_numbers: 3
   number_overlap_min_jaccard: 0.8
   number_overlap_min_token_jaccard: 0.25
-  semantic_cosine_threshold: 0.92
+  semantic_cosine_threshold: 0.85
   embedding_model: "BILGEM-AI/Bilge-embedding-1B"
   embedding_prompt: "sts"
   calibration_sample_size: 30
+  manual_exclude_ids:
+    "barandinho_dapo_math:13978": "math500_tr:0138"
+    "barandinho_dapo_math:4051": "math500_tr:0217"
+    "barandinho_dapo_math:1108": "math500_tr:0217"
+    "barandinho_dapo_math:12280": "math500_tr:0237"
 
 # Elle kontrol örneklemi
 sample_review_size: 50

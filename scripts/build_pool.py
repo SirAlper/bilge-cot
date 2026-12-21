@@ -19,11 +19,15 @@ from bilgecot.data.decontam import (
     validate_embedding_args,
 )
 from bilgecot.data.pool import (
+    apply_easy_flags,
     audit_raw_reference_agreement,
     build_kaggle_pool_export,
     build_reference_number_index,
     check_download_size_gate,
     clean_question_text,
+    clean_question_text_with_stats,
+    clean_traces_control_chars,
+    compute_easy_rate_stats,
     compute_gold_trace_disagreement,
     deduplicate_questions,
     download_pool_files,
@@ -34,6 +38,7 @@ from bilgecot.data.pool import (
     is_verifiable_record,
     load_barandinho_file,
     load_dapo_math_reference,
+    load_easy_flags,
     load_openthoughts_tr_file,
     load_webinstruct_reference,
     load_yaml_config,
@@ -99,6 +104,12 @@ def main() -> None:
     parser.add_argument("--pool-embedding-ids", type=Path, default=None, help="Matching pool IDs JSON.")
     parser.add_argument("--eval-embeddings", type=Path, default=None, help="Precomputed eval .npy (public/local YKS).")
     parser.add_argument("--eval-embedding-ids", type=Path, default=None, help="Matching eval IDs JSON.")
+    parser.add_argument(
+        "--easy-flags",
+        type=Path,
+        default=None,
+        help="Optional easy_flags.jsonl from Kaggle to annotate main records with easy & easy_pred.",
+    )
     args = parser.parse_args()
 
     pool_cfg = load_yaml_config(args.pool_config)
@@ -198,11 +209,23 @@ def main() -> None:
             grouped.extend(recs)
             raw_rows += n_raw
 
-        # Clean {eq}...{/eq} and #...# markup in questions, then drop broken unclosed {eq}/{/eq}
+        # Restore \x0c+letters -> \f+letters, strip other control chars, clean markup, drop broken {eq}/{/eq}
+        fixed_formfeed_count = 0
+        removed_ctrl_count = 0
+        trace_fixed_ff_count = 0
+        trace_removed_ctrl_count = 0
         broken_markup_count = 0
         if filter_cfg.get("clean_question_markup", True):
             for rec in grouped:
-                rec["question"] = clean_question_text(rec["question"])
+                cleaned_q, q_st = clean_question_text_with_stats(rec["question"])
+                rec["question"] = cleaned_q
+                fixed_formfeed_count += q_st["fixed_formfeed"]
+                removed_ctrl_count += q_st["removed_control_chars"]
+                if rec.get("traces"):
+                    cleaned_tr, tr_st = clean_traces_control_chars(rec["traces"])
+                    rec["traces"] = cleaned_tr
+                    trace_fixed_ff_count += tr_st["trace_fixed_formfeed"]
+                    trace_removed_ctrl_count += tr_st["trace_removed_control_chars"]
         if filter_cfg.get("reject_broken_markup", True):
             markup_ok: list[dict[str, Any]] = []
             for rec in grouped:
@@ -285,6 +308,10 @@ def main() -> None:
         st = {
             "raw_rows": raw_rows,
             "questions": len(grouped),
+            "fixed_formfeed": fixed_formfeed_count,
+            "removed_control_chars": removed_ctrl_count,
+            "trace_fixed_formfeed": trace_fixed_ff_count,
+            "trace_removed_control_chars": trace_removed_ctrl_count,
             "broken_markup": broken_markup_count,
             "after_license": len(lic_ok),
             "id_match_rejected_trace_conflict": id_match_rejected_trace_conflict,
@@ -363,7 +390,7 @@ def main() -> None:
     print(
         f"Main decontam: kept={len(main_clean):,}, flagged={decontam_stats['flagged_total']:,} "
         f"(ngram={decontam_stats['flagged_ngram']}, num_sig={decontam_stats['flagged_number_signature']}, "
-        f"sem={decontam_stats['flagged_semantic']})"
+        f"sem={decontam_stats['flagged_semantic']}, manual_review={decontam_stats['flagged_manual_review']})"
     )
 
     # 6. Translation ablation pool decontamination (uses the same embeddings if provided)
@@ -374,6 +401,7 @@ def main() -> None:
         "flagged_ngram": 0,
         "flagged_number_signature": 0,
         "flagged_semantic": 0,
+        "flagged_manual_review": 0,
     }
     if trans_deduped:
         trans_emb = (
@@ -394,7 +422,34 @@ def main() -> None:
         print(
             f"Trans decontam: kept={len(trans_clean):,}, flagged={trans_decontam_stats['flagged_total']:,} "
             f"(ngram={trans_decontam_stats['flagged_ngram']}, num_sig={trans_decontam_stats['flagged_number_signature']}, "
-            f"sem={trans_decontam_stats['flagged_semantic']})"
+            f"sem={trans_decontam_stats['flagged_semantic']}, manual_review={trans_decontam_stats['flagged_manual_review']})"
+        )
+
+    # 6b. Optional easy_flags annotation (recomputed locally; tags only, never deletes easy=true records)
+    easy_rate_stats: list[dict[str, Any]] | None = None
+    easy_keep_fraction = float(filter_cfg.get("easy_keep_fraction", 1.0))
+    easy_rel_tol = float(filter_cfg.get("easy_rel_tol", 0.0001))
+    easy_max_missing = int(filter_cfg.get("easy_max_missing", 200))
+    if args.easy_flags is not None:
+        easy_flags = load_easy_flags(args.easy_flags)
+        main_clean, trans_clean = apply_easy_flags(
+            main_clean,
+            easy_flags,
+            trans_records=trans_clean,
+            easy_rel_tol=easy_rel_tol,
+            easy_max_missing=easy_max_missing,
+        )
+        easy_rate_stats = compute_easy_rate_stats(main_clean)
+        tot_raw = sum(int(r["easy_raw"]) for r in easy_rate_stats)
+        tot_easy = sum(int(r["easy"]) for r in easy_rate_stats)
+        tot_choice_none = sum(int(r["choice_none"]) for r in easy_rate_stats)
+        tot_no_flag = sum(int(r["no_flag"]) for r in easy_rate_stats)
+        tot_eval = sum(int(r["evaluated"]) for r in easy_rate_stats)
+        pct = (100.0 * tot_easy / tot_eval) if tot_eval else 0.0
+        print(
+            f"Applied easy_flags from {args.easy_flags} (easy_rel_tol={easy_rel_tol:g}, max_missing={easy_max_missing}): "
+            f"easy_raw={tot_raw:,} -> easy={tot_easy:,}/{tot_eval:,} ({pct:.2f}%); "
+            f"choice_none={tot_choice_none:,}; no_flag={tot_no_flag:,}; easy_keep_fraction={easy_keep_fraction}"
         )
 
     # 7. Deterministic proportional random splits (cold / rl / val)
@@ -455,6 +510,11 @@ def main() -> None:
         "unmapped_category_counts": dict(unmapped_cat_counts),
         "split_counts": split_counts,
     }
+    if easy_rate_stats is not None:
+        summary["easy_flags_path"] = str(args.easy_flags)
+        summary["easy_keep_fraction"] = easy_keep_fraction
+        summary["easy_rel_tol"] = easy_rel_tol
+        summary["easy_rate_stats"] = easy_rate_stats
     (run_dir / "summary.json").write_text(
         json.dumps(summary, ensure_ascii=False, indent=2), encoding="utf-8"
     )
@@ -473,6 +533,9 @@ def main() -> None:
         domain_counts=domain_counts,
         source_domain_counts=source_domain_counts,
         unmapped_category_counts=dict(unmapped_cat_counts),
+        easy_rate_stats=easy_rate_stats,
+        easy_keep_fraction=easy_keep_fraction if easy_rate_stats is not None else None,
+        easy_rel_tol=easy_rel_tol if easy_rate_stats is not None else None,
         split_counts=split_counts,
         eval_file_hashes=eval_file_hashes,
         yks_present=yks_present,

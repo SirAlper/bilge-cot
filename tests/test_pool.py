@@ -18,10 +18,12 @@ from bilgecot.data.decontam import (
 )
 from bilgecot.data.pool import (
     DownloadSizeLimitError,
+    apply_easy_flags,
     audit_raw_reference_agreement,
     build_kaggle_pool_export,
     check_download_size_gate,
     clean_question_text,
+    compute_easy_rate_stats,
     compute_gold_trace_disagreement,
     deduplicate_questions,
     enforce_license_policy,
@@ -30,6 +32,7 @@ from bilgecot.data.pool import (
     has_broken_markup,
     is_multi_subquestion,
     is_verifiable_record,
+    load_easy_flags,
     load_openthoughts_tr_file,
     load_yaml_config,
     parse_barandinho_gen_id,
@@ -1022,3 +1025,560 @@ def test_render_pool_report_includes_cross_tab_dirty_hash_deferred_sources_and_c
     )
     assert "AlicanKiraz0" not in md_no_def
     assert "turkish-math-rlvr" not in md_no_def
+
+
+def test_clean_question_text_fixes_formfeed_and_strips_control_chars() -> None:
+    from bilgecot.data.pool import clean_question_text_with_stats
+
+    # \x0c + letters -> \f + letters
+    out1, st1 = clean_question_text_with_stats("Cevap \x0crac{m}{n}")
+    assert out1 == r"Cevap \frac{m}{n}"
+    assert st1["fixed_formfeed"] == 1
+    assert st1["removed_control_chars"] == 0
+
+    # Remaining control chars removed (e.g. \x14)
+    out2, st2 = clean_question_text_with_stats("$x \\le\x14 2y$")
+    assert out2 == r"$x \le 2y$"
+    assert st2["fixed_formfeed"] == 0
+    assert st2["removed_control_chars"] == 1
+
+    # \n and \t untouched; standalone \x0c and C0/C1 control chars stripped
+    out3, st3 = clean_question_text_with_stats("\tSatır 1\nSatır 2\x00\x0b\x0c!\x7f\x85")
+    assert out3 == "\tSatır 1\nSatır 2!"
+    assert st3["fixed_formfeed"] == 0
+    assert st3["removed_control_chars"] == 5
+
+    # Convenience wrapper keeps returning str
+    assert clean_question_text("Cevap \x0crac{m}{n}") == r"Cevap \frac{m}{n}"
+    assert clean_question_text("$x \\le\x14 2y$") == r"$x \le 2y$"
+
+    # Report renders control-char fix/removal columns per source and manual_review count
+    md = render_pool_report(
+        source_stats={
+            "barandinho_dapo_math": {
+                "raw_rows": 10,
+                "questions": 5,
+                "fixed_formfeed": 3,
+                "removed_control_chars": 2,
+            }
+        },
+        gold_source_counts={},
+        domain_counts={"math": 5},
+        split_counts={"cold": 5},
+        eval_file_hashes={},
+        yks_present=True,
+        decontam_stats={
+            "flagged_total": 4,
+            "flagged_ngram": 1,
+            "flagged_number_signature": 1,
+            "flagged_semantic": 1,
+            "flagged_manual_review": 1,
+        },
+        git_hash="abc",
+        seed=0,
+    )
+    assert "fixed_formfeed" in md
+    assert "removed_control_chars" in md
+    assert "manual_review" in md
+
+
+def test_clean_traces_control_chars_and_report_counters() -> None:
+    from bilgecot.data.pool import clean_traces_control_chars
+
+    traces = [
+        {
+            "gen_id": "g0",
+            "reasoning_content": "Adım 1:\t\x0crac{1}{2}\nAdım 2:\x14 temiz",
+            "final_answer": r"Sonuç: \boxed{\x0crac{1}{2}}".replace(r"\x0c", "\x0c"),
+            "verified": True,
+        },
+        {
+            "gen_id": "g1",
+            "reasoning_content": "Normal metin\nSatır 2\tOK",
+            "final_answer": r"\boxed{1}",
+            "verified": True,
+        },
+    ]
+    cleaned, stats = clean_traces_control_chars(traces)
+    assert cleaned[0]["reasoning_content"] == "Adım 1:\t\\frac{1}{2}\nAdım 2: temiz"
+    assert cleaned[0]["final_answer"] == r"Sonuç: \boxed{\frac{1}{2}}"
+    assert cleaned[0]["gen_id"] == "g0"
+    assert cleaned[1]["reasoning_content"] == "Normal metin\nSatır 2\tOK"
+    assert stats["trace_fixed_formfeed"] == 2
+    assert stats["trace_removed_control_chars"] == 1
+
+    # Original traces must not be mutated
+    assert "\x0c" in traces[0]["reasoning_content"]
+
+    md = render_pool_report(
+        source_stats={
+            "barandinho_dapo_math": {
+                "raw_rows": 2,
+                "questions": 1,
+                "fixed_formfeed": 1,
+                "removed_control_chars": 0,
+                "trace_fixed_formfeed": 2,
+                "trace_removed_control_chars": 1,
+            }
+        },
+        gold_source_counts={},
+        domain_counts={"math": 1},
+        split_counts={"cold": 1},
+        eval_file_hashes={},
+        yks_present=True,
+        decontam_stats={"flagged_total": 0},
+        git_hash="abc",
+        seed=0,
+    )
+    assert "trace_fixed_formfeed" in md
+    assert "trace_removed_control_chars" in md
+
+
+def test_apply_easy_flags_tags_main_nulls_translation_and_reports_rates(tmp_path: Path) -> None:
+    pool_cfg = load_yaml_config("configs/pool.yaml")
+    assert pool_cfg["filters"]["easy_keep_fraction"] == 1.0
+    assert pool_cfg["filters"]["easy_rel_tol"] == pytest.approx(0.0001)
+    assert pool_cfg["filters"]["easy_max_missing"] == 200
+    assert pool_cfg["gold_matching"]["webinstruct_rel_tol"] == pytest.approx(0.01)
+    assert pool_cfg["decontam"]["semantic_cosine_threshold"] == pytest.approx(0.85)
+    assert pool_cfg["decontam"]["manual_exclude_ids"] == {
+        "barandinho_dapo_math:13978": "math500_tr:0138",
+        "barandinho_dapo_math:4051": "math500_tr:0217",
+        "barandinho_dapo_math:1108": "math500_tr:0217",
+        "barandinho_dapo_math:12280": "math500_tr:0237",
+    }
+
+    flags_path = tmp_path / "easy_flags.jsonl"
+    flags_rows = [
+        {"id": "d:1", "source": "barandinho_dapo_math", "domain": "math", "pred": "15", "easy": True},
+        {"id": "d:2", "source": "barandinho_dapo_math", "domain": "math", "pred": "10", "easy": False},
+        # Kaggle flagged all four below as easy=True with old loose tolerance; local recompute must flip to False
+        {"id": "w:1", "source": "barandinho_webinstruct", "domain": "science", "pred": "142,000", "easy": True},
+        {"id": "w:2", "source": "barandinho_webinstruct", "domain": "science", "pred": "250", "easy": True},
+        {"id": "w:3", "source": "barandinho_webinstruct", "domain": "science", "pred": "92,50", "easy": True},
+        {"id": "w:4", "source": "barandinho_webinstruct", "domain": "science", "pred": "1", "easy": True},
+        # Choice record: must become easy=None with easy_reason="choice_single_guess"
+        {"id": "w:c1", "source": "barandinho_webinstruct", "domain": "science", "pred": "C", "easy": True},
+        # Exact chemical equation stays easy=True; mismatched chemical equation flips to False
+        {"id": "w:ch_ok", "source": "barandinho_webinstruct", "domain": "science", "pred": "2NaNO3 → 2NaNO2 + O2", "easy": True},
+        {"id": "w:ch_bad", "source": "barandinho_webinstruct", "domain": "science", "pred": r"$C_6H_6 + 3HNO_3 \rightarrow", "easy": True},
+    ]
+    flags_path.write_text(
+        "\n".join(json.dumps(r, ensure_ascii=False) for r in flags_rows) + "\n",
+        encoding="utf-8",
+    )
+
+    loaded = load_easy_flags(flags_path)
+    main_recs = [
+        {"id": "d:1", "source": "barandinho_dapo_math", "domain": "math", "question": "q1", "gold": "15", "answer_type": "int"},
+        {"id": "d:2", "source": "barandinho_dapo_math", "domain": "math", "question": "q2", "gold": "42", "answer_type": "int"},
+        {"id": "w:1", "source": "barandinho_webinstruct", "domain": "science", "question": "q3", "gold": "$141,897", "answer_type": "float"},
+        {"id": "w:2", "source": "barandinho_webinstruct", "domain": "science", "question": "q4", "gold": r"248.4 \, \text{mL}", "answer_type": "float"},
+        {"id": "w:3", "source": "barandinho_webinstruct", "domain": "science", "question": "q5", "gold": "93.0365", "answer_type": "float"},
+        {"id": "w:4", "source": "barandinho_webinstruct", "domain": "science", "question": "q6", "gold": "1.0005", "answer_type": "float"},
+        {"id": "w:c1", "source": "barandinho_webinstruct", "domain": "science", "question": "q7", "gold": "C", "answer_type": "choice"},
+        {"id": "w:ch_ok", "source": "barandinho_webinstruct", "domain": "science", "question": "q8", "gold": "2NaNO3 → 2NaNO2 + O2", "answer_type": "expr"},
+        {"id": "w:ch_bad", "source": "barandinho_webinstruct", "domain": "science", "question": "q9", "gold": "C6H6 + 3HNO3 → C6H3N3O6 + 3H2O", "answer_type": "expr"},
+    ]
+    trans_recs = [
+        {"id": "t:1", "source": "openthoughts_tr_18k", "domain": "math", "question": "qt1", "gold": "5", "answer_type": "int"},
+    ]
+
+    tagged_main, tagged_trans = apply_easy_flags(
+        main_recs,
+        loaded,
+        trans_records=trans_recs,
+        easy_rel_tol=pool_cfg["filters"]["easy_rel_tol"],
+    )
+    # No easy=true record is deleted!
+    assert len(tagged_main) == 9
+    by_id = {r["id"]: r for r in tagged_main}
+
+    assert by_id["d:1"]["easy"] is True
+    assert by_id["d:1"]["easy_raw"] is True
+    assert by_id["d:1"]["easy_pred"] == "15"
+    assert by_id["d:2"]["easy"] is False
+    assert by_id["d:2"]["easy_raw"] is False
+
+    for bad_id in ("w:1", "w:2", "w:3", "w:4", "w:ch_bad"):
+        assert by_id[bad_id]["easy_raw"] is True
+        assert by_id[bad_id]["easy"] is False, f"{bad_id} should recompute to easy=False"
+
+    assert by_id["w:ch_ok"]["easy_raw"] is True
+    assert by_id["w:ch_ok"]["easy"] is True
+
+    assert by_id["w:c1"]["easy_raw"] is True
+    assert by_id["w:c1"]["easy"] is None
+    assert by_id["w:c1"]["easy_reason"] == "choice_single_guess"
+
+    # Translation ablation records keep null easy/easy_pred/easy_raw/easy_reason
+    assert len(tagged_trans) == 1
+    assert tagged_trans[0]["easy"] is None
+    assert tagged_trans[0]["easy_raw"] is None
+    assert tagged_trans[0]["easy_pred"] is None
+    assert tagged_trans[0]["easy_reason"] is None
+
+    # Original input lists untouched
+    assert "easy" not in main_recs[0]
+    assert "easy" not in trans_recs[0]
+
+    stats = compute_easy_rate_stats(tagged_main)
+    stat_map = {(s["domain"], s["source"]): s for s in stats}
+    assert stat_map[("math", "barandinho_dapo_math")]["total"] == 2
+    assert stat_map[("math", "barandinho_dapo_math")]["choice_none"] == 0
+    assert stat_map[("math", "barandinho_dapo_math")]["easy_raw"] == 1
+    assert stat_map[("math", "barandinho_dapo_math")]["easy"] == 1
+    assert stat_map[("math", "barandinho_dapo_math")]["easy_rate"] == pytest.approx(0.5)
+
+    wi = stat_map[("science", "barandinho_webinstruct")]
+    assert wi["total"] == 7
+    assert wi["choice_none"] == 1
+    assert wi["evaluated"] == 6
+    assert wi["easy_raw"] == 7
+    assert wi["easy"] == 1
+    assert wi["easy_rate"] == pytest.approx(1 / 6)
+
+    md = render_pool_report(
+        source_stats={"barandinho_dapo_math": {"raw_rows": 2}},
+        gold_source_counts={},
+        domain_counts={"math": 2, "science": 7},
+        split_counts={"cold": 9},
+        eval_file_hashes={},
+        yks_present=True,
+        decontam_stats={"flagged_total": 0},
+        git_hash="abc",
+        seed=0,
+        easy_rate_stats=stats,
+        easy_keep_fraction=1.0,
+        easy_rel_tol=0.0001,
+    )
+    assert "easy_keep_fraction" in md
+    assert "easy_raw" in md
+    assert "choice" in md.lower()
+    assert "50.00%" in md
+    assert "16.67%" in md
+    assert "barandinho_dapo_math" in md
+    assert "barandinho_webinstruct" in md
+
+
+def test_apply_easy_flags_raises_on_missing_id_and_bad_schema(tmp_path: Path) -> None:
+    flags_path = tmp_path / "easy_flags.jsonl"
+    flags_path.write_text(
+        json.dumps({"id": "d:1", "pred": "42", "easy": True}) + "\n",
+        encoding="utf-8",
+    )
+    loaded = load_easy_flags(flags_path)
+    main_recs = [
+        {"id": "d:1", "source": "s", "domain": "math", "gold": "42", "answer_type": "int"},
+        {"id": "d:missing", "source": "s", "domain": "math", "gold": "10", "answer_type": "int"},
+    ]
+    # Within easy_max_missing -> marked easy=None, easy_reason="no_flag" (no error)
+    tagged, _ = apply_easy_flags(main_recs, loaded, easy_max_missing=200)
+    by_id = {r["id"]: r for r in tagged}
+    assert by_id["d:1"]["easy"] is True
+    assert by_id["d:missing"]["easy"] is None
+    assert by_id["d:missing"]["easy_raw"] is None
+    assert by_id["d:missing"]["easy_pred"] is None
+    assert by_id["d:missing"]["easy_reason"] == "no_flag"
+
+    stats = compute_easy_rate_stats(tagged)
+    assert len(stats) == 1
+    assert stats[0]["total"] == 2
+    assert stats[0]["no_flag"] == 1
+    assert stats[0]["evaluated"] == 1
+    assert stats[0]["easy"] == 1
+    assert stats[0]["easy_rate"] == pytest.approx(1.0)
+
+    md = render_pool_report(
+        source_stats={"s": {"raw_rows": 2}},
+        gold_source_counts={},
+        domain_counts={"math": 2},
+        split_counts={"cold": 2},
+        eval_file_hashes={},
+        yks_present=True,
+        decontam_stats={"flagged_total": 0},
+        git_hash="abc",
+        seed=0,
+        easy_rate_stats=stats,
+        easy_keep_fraction=1.0,
+        easy_rel_tol=0.0001,
+    )
+    assert "no_flag" in md
+
+    # Exceeding easy_max_missing -> MUST raise ValueError
+    main_recs_two_missing = main_recs + [
+        {"id": "d:missing2", "source": "s", "domain": "math", "gold": "11", "answer_type": "int"},
+    ]
+    with pytest.raises(ValueError, match="missing"):
+        apply_easy_flags(main_recs_two_missing, loaded, easy_max_missing=1)
+
+    # Non-bool easy field must raise ValueError
+    bad_path = tmp_path / "bad_easy.jsonl"
+    bad_path.write_text(
+        json.dumps({"id": "d:1", "pred": "42", "easy": "yes"}) + "\n",
+        encoding="utf-8",
+    )
+    with pytest.raises(ValueError, match="bool"):
+        load_easy_flags(bad_path)
+
+    # Duplicate id must raise ValueError
+    dup_path = tmp_path / "dup_easy.jsonl"
+    dup_path.write_text(
+        json.dumps({"id": "d:1", "pred": "42", "easy": True}) + "\n"
+        + json.dumps({"id": "d:1", "pred": "42", "easy": False}) + "\n",
+        encoding="utf-8",
+    )
+    with pytest.raises(ValueError, match="duplicate"):
+        load_easy_flags(dup_path)
+
+
+def test_build_pool_cli_without_and_with_easy_flags(tmp_path: Path) -> None:
+    import yaml
+
+    raw_dir = tmp_path / "raw"
+    src_dir = raw_dir / "test__src"
+    src_dir.mkdir(parents=True)
+    main_file = src_dir / "main.jsonl"
+    main_rows = [
+        {
+            "user_prompt": "Bir kutuda 10 kalem ve 5 silgi vardır. Toplam kaç nesne vardır?",
+            "reasoning_content": "10 + 5 = 15",
+            "final_answer": r"Sonuç: \boxed{15}",
+            "source": "dapo_math",
+            "gen_id": "dapo_math__dapo_math_1__rank0__gen0",
+            "verified": True,
+        },
+        {
+            "user_prompt": "Bir trende 30 yolcu vardı, 12 yolcu indi. Kaç yolcu kaldı?",
+            "reasoning_content": "30 - 12 = 18",
+            "final_answer": r"Sonuç: \boxed{18}",
+            "source": "dapo_math",
+            "gen_id": "dapo_math__dapo_math_2__rank0__gen0",
+            "verified": True,
+        },
+        {
+            "user_prompt": "Kenar uzunluğu 7 cm olan bir karenin alanı kaç santimetrekaredir?",
+            "reasoning_content": "7 * 7 = 49",
+            "final_answer": r"Sonuç: \boxed{49}",
+            "source": "dapo_math",
+            "gen_id": "dapo_math__dapo_math_3__rank0__gen0",
+            "verified": True,
+        },
+    ]
+    main_file.write_text("\n".join(json.dumps(r, ensure_ascii=False) for r in main_rows) + "\n", encoding="utf-8")
+
+    trans_dir = raw_dir / "test__trans"
+    trans_dir.mkdir(parents=True)
+    trans_file = trans_dir / "trans.jsonl"
+    trans_file.write_text(
+        json.dumps(
+            {
+                "prompt": "Bir bahçede 8 ağaç ve 4 çiçek vardır. Toplam kaç bitki vardır?",
+                "response": r"<|begin_of_thought|>8+4=12<|end_of_thought|><|begin_of_solution|>\boxed{12}<|end_of_solution|>",
+            },
+            ensure_ascii=False,
+        )
+        + "\n",
+        encoding="utf-8",
+    )
+
+    eval_dir = tmp_path / "eval"
+    eval_dir.mkdir()
+    (eval_dir / "dummy_eval.jsonl").write_text(
+        json.dumps({"id": "e:1", "question": "Tamamen farklı bir eval sorusu nedir?", "gold": "99"}, ensure_ascii=False) + "\n",
+        encoding="utf-8",
+    )
+
+    def _make_pool_cfg(out_subdir: str, *, easy_max_missing: int = 200) -> Path:
+        base = tmp_path / out_subdir
+        cfg = {
+            "seed": 0,
+            "max_download_bytes": 5368709120,
+            "raw_dir": str(raw_dir),
+            "processed_dir": str(base / "processed"),
+            "eval_dir": str(eval_dir),
+            "yks_subdir": "yks",
+            "report_path": str(base / "pool_report.md"),
+            "outputs_dir": str(base / "outputs"),
+            "allowed_licenses": ["apache-2.0", "mit"],
+            "gold_references": {},
+            "sources": [
+                {
+                    "name": "barandinho_dapo_math",
+                    "repo_id": "test/src",
+                    "license": "apache-2.0",
+                    "pool_role": "main",
+                    "format": "barandinho_jsonl_gz",
+                    "gold_ref": None,
+                    "default_domain": "math",
+                    "files": ["main.jsonl"],
+                },
+                {
+                    "name": "openthoughts_tr_18k",
+                    "repo_id": "test/trans",
+                    "license": "mit",
+                    "pool_role": "translation_ablation",
+                    "format": "openthoughts_jsonl",
+                    "gold_ref": None,
+                    "default_domain": "math",
+                    "allow_unverified_self_answer": True,
+                    "files": ["trans.jsonl"],
+                },
+            ],
+            "gold_matching": {
+                "min_number_jaccard": 0.5,
+                "allow_zero_number_id_match": True,
+                "require_trace_agreement": True,
+                "webinstruct_drop_on_ref_conflict": True,
+                "webinstruct_rel_tol": 0.01,
+                "min_consensus_traces": 2,
+                "allow_single_verified_boxed": True,
+                "allow_unverified_self_answer": False,
+            },
+            "verifiability": {
+                "disallowed_raw_answer_types": ["string", "other", "list"],
+                "max_prose_words": 2,
+                "reject_english_sentence_gold": True,
+            },
+            "deferred_sources": [],
+            "filters": {
+                "clean_question_markup": True,
+                "reject_broken_markup": True,
+                "reject_answer_leak": True,
+                "reject_multi_subquestion": True,
+                "easy_rel_tol": 0.0001,
+                "easy_max_missing": easy_max_missing,
+                "easy_keep_fraction": 1.0,
+                "minhash_threshold": 0.8,
+                "minhash_num_perm": 128,
+                "minhash_shingle_size": 5,
+            },
+            "decontam": {
+                "ngram_size": 13,
+                "short_question_min_words": 6,
+                "number_overlap_min_numbers": 3,
+                "number_overlap_min_jaccard": 0.8,
+                "number_overlap_min_token_jaccard": 0.25,
+                "semantic_cosine_threshold": 0.92,
+                "calibration_sample_size": 30,
+            },
+            "sample_review_size": 3,
+        }
+        p = tmp_path / f"{out_subdir}_pool.yaml"
+        p.write_text(yaml.safe_dump(cfg, allow_unicode=True), encoding="utf-8")
+        return p
+
+    splits_cfg_path = tmp_path / "splits.yaml"
+    splits_cfg_path.write_text(
+        yaml.safe_dump({"seed": 0, "val_size": 1, "rl_size": 1, "stratify_by": ["domain", "source"]}),
+        encoding="utf-8",
+    )
+
+    env = dict(os.environ, PYTHONHASHSEED="0", PYTHONPATH="src")
+
+    # Run 1: WITHOUT --easy-flags -> no easy/easy_pred keys, no easy table in report
+    cfg_no_flags = _make_pool_cfg("run_no_flags")
+    subprocess.run(
+        [
+            sys.executable,
+            "scripts/build_pool.py",
+            "--pool-config", str(cfg_no_flags),
+            "--splits-config", str(splits_cfg_path),
+            "--no-download",
+            "--run-id", "test_run",
+        ],
+        env=env,
+        check=True,
+    )
+    proc_no = tmp_path / "run_no_flags" / "processed"
+    all_no_recs: list[dict] = []
+    for fname in ("pool_cold.jsonl", "pool_rl.jsonl", "pool_val.jsonl", "pool_trans.jsonl"):
+        for ln in (proc_no / fname).read_text(encoding="utf-8").splitlines():
+            rec = json.loads(ln)
+            assert "easy" not in rec
+            assert "easy_raw" not in rec
+            assert "easy_pred" not in rec
+            assert "easy_reason" not in rec
+            all_no_recs.append(rec)
+    report_no = (tmp_path / "run_no_flags" / "pool_report.md").read_text(encoding="utf-8")
+    assert "easy_keep_fraction" not in report_no
+
+    # Run 2: WITH --easy-flags -> same record IDs/fields PLUS easy & easy_pred (trans=null)
+    flags_path = tmp_path / "easy_flags.jsonl"
+    flags_path.write_text(
+        "\n".join(
+            json.dumps(r, ensure_ascii=False)
+            for r in [
+                {"id": "barandinho_dapo_math:1", "pred": "15", "easy": True},
+                # Kaggle falsely said easy=True, but gold is 18 and pred is 20 -> recomputed easy MUST be False
+                {"id": "barandinho_dapo_math:2", "pred": "20", "easy": True},
+                {"id": "barandinho_dapo_math:3", "pred": "49", "easy": True},
+            ]
+        )
+        + "\n",
+        encoding="utf-8",
+    )
+    cfg_with_flags = _make_pool_cfg("run_with_flags")
+    subprocess.run(
+        [
+            sys.executable,
+            "scripts/build_pool.py",
+            "--pool-config", str(cfg_with_flags),
+            "--splits-config", str(splits_cfg_path),
+            "--no-download",
+            "--run-id", "test_run",
+            "--easy-flags", str(flags_path),
+        ],
+        env=env,
+        check=True,
+    )
+    proc_yes = tmp_path / "run_with_flags" / "processed"
+    for fname in ("pool_cold.jsonl", "pool_rl.jsonl", "pool_val.jsonl"):
+        no_lines = [json.loads(ln) for ln in (proc_no / fname).read_text(encoding="utf-8").splitlines()]
+        yes_lines = [json.loads(ln) for ln in (proc_yes / fname).read_text(encoding="utf-8").splitlines()]
+        assert len(no_lines) == len(yes_lines)
+        for r_no, r_yes in zip(no_lines, yes_lines, strict=True):
+            assert isinstance(r_yes["easy"], bool)
+            assert isinstance(r_yes["easy_raw"], bool)
+            assert "easy_pred" in r_yes
+            assert "easy_reason" in r_yes
+            if r_yes["id"] == "barandinho_dapo_math:2":
+                assert r_yes["easy_raw"] is True
+                assert r_yes["easy"] is False
+            stripped = {k: v for k, v in r_yes.items() if k not in {"easy", "easy_raw", "easy_pred", "easy_reason"}}
+            assert stripped == r_no
+    trans_yes = [json.loads(ln) for ln in (proc_yes / "pool_trans.jsonl").read_text(encoding="utf-8").splitlines()]
+    assert len(trans_yes) == 1
+    assert trans_yes[0]["easy"] is None
+    assert trans_yes[0]["easy_raw"] is None
+    assert trans_yes[0]["easy_pred"] is None
+    assert trans_yes[0]["easy_reason"] is None
+
+    report_yes = (tmp_path / "run_with_flags" / "pool_report.md").read_text(encoding="utf-8")
+    assert "easy_keep_fraction" in report_yes
+    assert "easy_raw" in report_yes
+    assert "66.67%" in report_yes  # 2/3 recomputed easy
+
+    # Run 3: WITH --easy-flags missing MORE than easy_max_missing -> must exit non-zero
+    bad_flags = tmp_path / "incomplete_flags.jsonl"
+    bad_flags.write_text(
+        json.dumps({"id": "barandinho_dapo_math:1", "pred": "15", "easy": True}) + "\n",
+        encoding="utf-8",
+    )
+    cfg_bad = _make_pool_cfg("run_bad_flags", easy_max_missing=1)
+    proc_bad = subprocess.run(
+        [
+            sys.executable,
+            "scripts/build_pool.py",
+            "--pool-config", str(cfg_bad),
+            "--splits-config", str(splits_cfg_path),
+            "--no-download",
+            "--run-id", "test_run",
+            "--easy-flags", str(bad_flags),
+        ],
+        env=env,
+        capture_output=True,
+        text=True,
+    )
+    assert proc_bad.returncode != 0
+    assert "missing" in (proc_bad.stderr + proc_bad.stdout).lower()
