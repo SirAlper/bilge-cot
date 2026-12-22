@@ -289,6 +289,9 @@ def check_decontamination(
     min_tok_jaccard = float(cfg.get("number_overlap_min_token_jaccard", 0.25))
     cos_threshold = float(cfg.get("semantic_cosine_threshold", 0.92))
     cal_sample_size = int(cfg.get("calibration_sample_size", 30))
+    manual_exclude_ids: dict[str, str] = {
+        str(k): str(v) for k, v in (cfg.get("manual_exclude_ids") or {}).items()
+    }
 
     # Pre-index eval corpus
     ngram_index: dict[tuple[str, ...], int] = {}
@@ -336,23 +339,33 @@ def check_decontamination(
         "flagged_ngram": 0,
         "flagged_number_signature": 0,
         "flagged_semantic": 0,
+        "flagged_manual_review": 0,
     }
     boundary_pairs: list[dict[str, Any]] = []
 
     for c_idx, cand in enumerate(candidates):
         q = str(cand.get("question", ""))
+        cand_id = str(cand.get("id") or "")
         reason: str | None = None
         matched_eval: dict[str, Any] | None = None
+        manual_eval_id: str | None = None
         score: float | None = None
 
+        # 0. Explicit manual review exclusions (from config decontam.manual_exclude_ids)
+        if cand_id in manual_exclude_ids:
+            reason = "manual_review"
+            manual_eval_id = manual_exclude_ids[cand_id]
+            score = 1.0
+
         # 1. Exact 13-gram overlap (sorted for PYTHONHASHSEED determinism)
-        for ng in sorted(extract_word_ngrams(q, n=ngram_size, short_min_words=short_min_words)):
-            hit_idx = ngram_index.get(ng)
-            if hit_idx is not None:
-                reason = "ngram_13"
-                matched_eval = eval_records[hit_idx]
-                score = 1.0
-                break
+        if reason is None:
+            for ng in sorted(extract_word_ngrams(q, n=ngram_size, short_min_words=short_min_words)):
+                hit_idx = ngram_index.get(ng)
+                if hit_idx is not None:
+                    reason = "ngram_13"
+                    matched_eval = eval_records[hit_idx]
+                    score = 1.0
+                    break
 
         # 2. Turkish-normalized number-signature overlap + lexical/gold check
         if reason is None:
@@ -417,7 +430,11 @@ def check_decontamination(
         if reason is not None:
             flagged_item = dict(cand)
             flagged_item["decontam_reason"] = reason
-            flagged_item["decontam_eval_id"] = matched_eval.get("id") if matched_eval else None
+            flagged_item["decontam_eval_id"] = (
+                manual_eval_id
+                if reason == "manual_review"
+                else (matched_eval.get("id") if matched_eval else None)
+            )
             flagged_item["decontam_eval_file"] = matched_eval.get("source_file") if matched_eval else None
             flagged_item["decontam_score"] = score
             flagged.append(flagged_item)
@@ -428,6 +445,8 @@ def check_decontamination(
                 counts["flagged_number_signature"] += 1
             elif reason == "semantic_cosine":
                 counts["flagged_semantic"] += 1
+            elif reason == "manual_review":
+                counts["flagged_manual_review"] += 1
         else:
             clean.append(cand)
 

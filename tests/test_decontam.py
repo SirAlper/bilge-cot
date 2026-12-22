@@ -249,3 +249,26 @@ def test_validate_embedding_args_requires_all_four_or_none(tmp_path: Path) -> No
         validate_embedding_args(p, None, p, p)
     with pytest.raises(ValueError):
         validate_embedding_args(p, p, p, None)
+
+
+def test_check_decontamination_manual_exclude_ids() -> None:
+    eval_records = [
+        {"id": "math500_tr:0138", "source_file": "math500_tr.jsonl", "question": "Tamamen farklı metin.", "gold": "1"},
+    ]
+    candidates = [
+        {"id": "barandinho_dapo_math:13978", "question": "Alakasız görünse de elle dışlanan soru.", "gold": "2"},
+        {"id": "barandinho_dapo_math:99999", "question": "Temiz soru burada yer alıyor.", "gold": "3"},
+    ]
+    cfg = {
+        "ngram_size": 13,
+        "manual_exclude_ids": {
+            "barandinho_dapo_math:13978": "math500_tr:0138",
+        },
+    }
+    clean, flagged, stats = check_decontamination(candidates, eval_records, cfg)
+    assert [r["id"] for r in clean] == ["barandinho_dapo_math:99999"]
+    assert [r["id"] for r in flagged] == ["barandinho_dapo_math:13978"]
+    assert flagged[0]["decontam_reason"] == "manual_review"
+    assert flagged[0]["decontam_eval_id"] == "math500_tr:0138"
+    assert stats["flagged_total"] == 1
+    assert stats["flagged_manual_review"] == 1

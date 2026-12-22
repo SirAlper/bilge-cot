@@ -79,6 +79,101 @@ _TIME_COLON_RE = re.compile(r"\b\d{1,2}:\d{2}\b")
 _SPACED_THOUSANDS_RE = re.compile(r"^-?\d{1,3}(?:\s+\d{3})+(?:[.,]\d+)?$")
 _TR_DOT_THOUSANDS_RE = re.compile(r"^-?[1-9]\d{0,2}(?:\.\d{3})+$")
 _EN_COMMA_THOUSANDS_RE = re.compile(r"^-?[1-9]\d{0,2}(?:,\d{3})+$")
+_GROUPED_THOUSANDS_RE = re.compile(
+    r"(?<![A-Za-z0-9_.])(-?\d{1,3}(?:\.\d{3})+(?:,\d+)?|-?\d{1,3}(?:,\d{3})+(?:\.\d+)?)(?![A-Za-z0-9_.,])"
+)
+_CHAINED_DOT_NUM_RE = re.compile(r"\d+\.\d+\.\d+")
+_LEADING_DOT_NUM_RE = re.compile(r"(?:^|[^0-9])\.[0-9]+")
+_GENUINE_ZERO_OP_RE = re.compile(r"[+\-*/^]|\\(?:frac|dfrac|tfrac|sin|cos|tan|cot|ln|log|sqrt|pi)\b")
+
+
+def _replace_grouped_thousands(s: str) -> str:
+    """Convert TR/EN grouped thousands numbers (e.g. '4.500.000', '1,234,567.5') using normalize_number."""
+
+    def _repl(m: re.Match[str]) -> str:
+        tok = m.group(1)
+        val = normalize_number(tok)
+        if val is None:
+            return tok
+        if val.is_integer():
+            return str(int(val))
+        return format(val, ".15g")
+
+    return _GROUPED_THOUSANDS_RE.sub(_repl, s)
+
+
+def _looks_genuinely_zero(raw: str) -> bool:
+    """Return True only if `raw` legitimately denotes zero (not a SymPy misparse like '.000' or '4.500.000').
+
+    Strips currency (`$`) and valid trailing physical / LaTeX units (e.g. `N`, `J`, `T`, `Volt`,
+    `N ⋅ m`, `\\text{ J}`) before evaluating with `normalize_number`.
+    """
+    if not raw:
+        return False
+    raw_unwrapped = re.sub(r"\$([^$]+)\$", r"\1", str(raw).strip())
+    s = _strip_latex_wrappers(raw_unwrapped).strip()
+    if not s:
+        return False
+    s_repl = _replace_grouped_thousands(s)
+    # Reject chained-dot strings like "2.3.4" or leading-dot junk like ".000" before float() parsing
+    if _CHAINED_DOT_NUM_RE.search(s_repl) or _LEADING_DOT_NUM_RE.search(s_repl):
+        return False
+    # Try leading number + optional physical/LaTeX unit suffix (e.g. "0 N", "0J", "0 Volt", "0 N ⋅ m", "0 \\text{ J}", "$0")
+    s_clean = re.sub(r"\\[,;! ]|\\quad|\\qquad", " ", s_repl).strip().rstrip(".,;")
+    m_lead = _PHYS_LEADING_NUM_RE.match(s_clean)
+    if m_lead:
+        num_str = m_lead.group(1)
+        pct_str = m_lead.group(2)
+        rest = s_clean[m_lead.end() :]
+        full_rest = (pct_str + " " + rest).strip() if pct_str else rest
+        if _looks_like_unit_suffix(full_rest):
+            lead_num = normalize_number(num_str)
+            if lead_num is not None:
+                return math.isclose(lead_num, 0.0, abs_tol=1e-15)
+    num = normalize_number(s_repl)
+    if num is not None:
+        return math.isclose(num, 0.0, abs_tol=1e-15)
+    # Genuine zero arithmetic/symbolic expression (e.g. "x - x", "sin(0)", "1.200.000 * 0")
+    return bool(_GENUINE_ZERO_OP_RE.search(s_repl))
+
+
+_CHEM_REV_ARROW_PAT = r"(?:⇌|⇄|\\(?:rightleftharpoons|leftrightharpoons)(?![A-Za-z])|<->|<=>)"
+_CHEM_ONEWAY_ARROW_PAT = r"(?:→|⟶|\\(?:longrightarrow|rightarrow|to)(?![A-Za-z])|->|=>)"
+_CHEM_ARROW_RE = re.compile(rf"(?:{_CHEM_REV_ARROW_PAT}|{_CHEM_ONEWAY_ARROW_PAT})")
+_CHEM_REV_ARROW_RE = re.compile(_CHEM_REV_ARROW_PAT)
+_CHEM_ONEWAY_ARROW_RE = re.compile(_CHEM_ONEWAY_ARROW_PAT)
+_CHEM_SUB_SUP_TRANS = str.maketrans(
+    "₀₁₂₃₄₅₆₇₈₉₊₋₌₍₎⁰¹²³⁴⁵⁶⁷⁸⁹⁺⁻⁼⁽⁾",
+    "0123456789+-=()0123456789+-=()",
+)
+
+
+def _normalize_chem_equation(raw: str) -> str:
+    """Normalize chemical equation text for strict text-only comparison."""
+    s = _strip_latex_wrappers(str(raw))
+    # Map reversible arrows to ⇌ and one-way arrows to →
+    s = _CHEM_REV_ARROW_RE.sub("⇌", s)
+    s = _CHEM_ONEWAY_ARROW_RE.sub("→", s)
+    # Strip \rm, \displaystyle, \,, and $
+    s = re.sub(r"\\(?:displaystyle|rm)(?![A-Za-z])", "", s)
+    s = s.replace("\\,", "").replace("$", "")
+    # Unwrap inline \text{...} / \mathrm{...} blocks inside equations
+    for _ in range(3):
+        nxt = re.sub(r"\\(?:text|mathrm|textbf|textit)\{([^{}]*)\}", r"\1", s)
+        if nxt == s:
+            break
+        s = nxt
+    # Open _{...} and ^{...} braces
+    for _ in range(3):
+        nxt = re.sub(r"([_^])\{([^{}]*)\}", r"\1\2", s)
+        if nxt == s:
+            break
+        s = nxt
+    # Convert Unicode subscripts/superscripts to ASCII
+    s = s.translate(_CHEM_SUB_SUP_TRANS)
+    # Strip all whitespace and lowercase
+    s = re.sub(r"\s+", "", s)
+    return _turkish_lower(s)
 
 
 def _turkish_lower(text: str) -> str:
@@ -649,6 +744,7 @@ def _normalize_time(val: str) -> tuple[int, int] | None:
 
 def _latex_to_sympy_str(expr: str) -> str:
     s = _strip_latex_wrappers(expr)
+    s = _replace_grouped_thousands(s)
     s = s.replace("\\left", "").replace("\\right", "")
     s = s.replace("\\cdot", "*").replace("\\times", "*")
     s = s.replace("\\pi", "pi")
@@ -669,6 +765,9 @@ def _parse_sympy_expr(expr: str) -> Any | None:
     s = _latex_to_sympy_str(expr)
     if not s:
         return None
+    # Prevent SymPy implicit_multiplication_application from turning "2.3.4" into 2.3 * .4
+    if _CHAINED_DOT_NUM_RE.search(s):
+        return None
     # Handle tuples / coordinates like (3, pi/2)
     if s.startswith("(") and s.endswith(")") and "," in s:
         inner = s[1:-1]
@@ -686,6 +785,18 @@ def _parse_sympy_expr(expr: str) -> Any | None:
         return None
 
 
+def _sympy_is_zero(expr: Any) -> bool:
+    if expr == 0 or expr == sp.S.Zero or getattr(expr, "is_zero", None) is True:
+        return True
+    if getattr(expr, "is_number", False) and hasattr(expr, "evalf"):
+        try:
+            v = float(expr.evalf())
+            return math.isfinite(v) and v == 0.0
+        except (TypeError, ValueError, OverflowError):
+            return False
+    return False
+
+
 def _sympy_equal(pred: str, gold: str) -> bool:
     e1 = _parse_sympy_expr(pred)
     e2 = _parse_sympy_expr(gold)
@@ -698,7 +809,11 @@ def _sympy_equal(pred: str, gold: str) -> bool:
     if isinstance(e1, tuple) or isinstance(e2, tuple):
         return False
     try:
-        return bool(sp.simplify(e1 - e2) == 0)
+        s1 = sp.simplify(e1)
+        s2 = sp.simplify(e2)
+        if _sympy_is_zero(s1) and _sympy_is_zero(s2):
+            return _looks_genuinely_zero(pred) and _looks_genuinely_zero(gold)
+        return bool(_sympy_is_zero(sp.simplify(s1 - s2)))
     except Exception:
         return False
 
@@ -820,6 +935,10 @@ def answers_equal(
 
     # 2B. Choice answers inside expr sets (e.g. "(C) Düzlem" == "\text{(C)}")
     if answer_type == "expr":
+        # Chemical equations containing any reaction arrow: ONLY normalized text equality
+        if _CHEM_ARROW_RE.search(pred_s) or _CHEM_ARROW_RE.search(gold_s):
+            return _normalize_chem_equation(pred_s) == _normalize_chem_equation(gold_s)
+
         p_pc = _extract_paren_choice(pred_s)
         g_pc = _extract_paren_choice(gold_s)
         if p_pc is not None and g_pc is not None:
@@ -836,6 +955,12 @@ def answers_equal(
             return p_word == g_word
 
         # 2D. Symbolic / LaTeX expressions via math-verify ($-wrapped first)
+        # Reject leading-dot / chained-dot zero misparses (e.g. ".000" vs "0") before math-verify
+        if (
+            (_LEADING_DOT_NUM_RE.search(pred_s) and not _looks_genuinely_zero(pred_s))
+            or (_LEADING_DOT_NUM_RE.search(gold_s) and not _looks_genuinely_zero(gold_s))
+        ):
+            return False
         mv = _math_verify_equal(pred_s, gold_s)
         if mv is True:
             return True
@@ -849,10 +974,12 @@ def answers_equal(
     if p_frac is not None and g_frac is not None:
         return p_frac == g_frac
 
-    # 4. Numeric comparison
+    # 4. Numeric comparison (strictly reject fake zeros like ".000" vs "0")
     p_num = normalize_number(pred_s, answer_type=answer_type)
     g_num = normalize_number(gold_s, answer_type=answer_type)
     if p_num is not None and g_num is not None:
+        if p_num == 0.0 and g_num == 0.0:
+            return _looks_genuinely_zero(pred_s) and _looks_genuinely_zero(gold_s)
         return math.isclose(p_num, g_num, rel_tol=rel_tol, abs_tol=abs_tol)
 
     # 5. SymPy algebraic / LaTeX expression comparison
@@ -993,8 +1120,8 @@ def _looks_like_unit_suffix(rest: str) -> bool:
     # Any remaining backslash command means non-unit LaTeX (e.g. \pi, \alpha, \frac)
     if "\\" in unwrapped:
         return False
-    # Check that remaining punctuation is only unit separators
-    if re.search(r"[^A-Za-zÇĞİÖŞÜçğıöşüµμΩÅ°%$₺€£0-9\s/·*.()]", unwrapped):
+    # Check that remaining punctuation is only unit separators (incl. Unicode dot operator ⋅)
+    if re.search(r"[^A-Za-zÇĞİÖŞÜçğıöşüµμΩÅ°%$₺€£0-9\s/·⋅*.()]", unwrapped):
         return False
     # Standalone digits outside exponents are not units (except e.g. already stripped ^2)
     alpha_tokens = re.findall(r"[A-Za-zÇĞİÖŞÜçğıöşüµμΩÅ]+", unwrapped)
@@ -1014,7 +1141,7 @@ def _canonicalize_unit_suffix(rest: str) -> str | None:
     u = u.replace("µ", "μ")
     u = re.sub(r"μ\s+([A-Za-z])", r"μ\1", u)
     u = re.sub(r"\\(?:rm|left|right|[,;! ]|quad|qquad)", " ", u)
-    u = u.replace("\\cdot", "*").replace("·", "*").replace("×", "*")
+    u = u.replace("\\cdot", "*").replace("·", "*").replace("⋅", "*").replace("×", "*")
     u = u.replace("²", "^2").replace("³", "^3")
     # Degree / temperature canonicalization
     u = re.sub(r"(?:\^\s*\{?\s*(?:\\circ|o|°)\s*\}?|°)\s*C\b", " degC ", u)
@@ -1234,7 +1361,7 @@ def _floats_rel_close(
     if p_val == 0.0 and g_val == 0.0:
         return True
     if p_val == 0.0 or g_val == 0.0:
-        return abs(p_val - g_val) <= 1e-12
+        return False
     if (p_val > 0) != (g_val > 0):
         return False
     rel_diff = abs(p_val - g_val) / max(abs(p_val), abs(g_val))
@@ -1280,6 +1407,11 @@ def compare_answers(
         return False
 
     atype = (answer_type or "expr").strip().lower()
+
+    # Chemical equations containing any reaction arrow in expr mode: ONLY normalized text equality
+    if atype == "expr" and (_CHEM_ARROW_RE.search(pred_s) or _CHEM_ARROW_RE.search(gold_s)):
+        return _normalize_chem_equation(pred_s) == _normalize_chem_equation(gold_s)
+
     is_webinstruct = bool(source and "webinstruct" in str(source).lower())
 
     if is_webinstruct and atype in {"int", "float", "percentage", "percent", "frac", "expr"} and rel_tol is not None and rel_tol > 0:
@@ -1298,6 +1430,10 @@ def compare_answers(
             # Unit conflict check: if BOTH sides have recognized units and they differ -> False
             for p_val, p_unit, p_dec, p_exp in pred_metas:
                 if p_unit is not None and g_unit is not None and p_unit != g_unit:
+                    continue
+                if p_val == 0.0 and g_val == 0.0:
+                    if _looks_genuinely_zero(pred_s) and _looks_genuinely_zero(gold_s):
+                        return True
                     continue
                 if _floats_rel_close(
                     p_val,

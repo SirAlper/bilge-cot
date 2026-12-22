@@ -397,3 +397,226 @@ def test_parse_physical_quantity_number_locale_en_vs_tr() -> None:
     ):
         assert parse_physical_quantity(expr, number_locale="en") is None
         assert parse_physical_quantity(expr, number_locale="tr") is None
+
+
+def test_grouped_thousands_not_misread_by_sympy_and_zero_guard() -> None:
+    from bilgecot.answers import _sympy_equal, answers_equal, compare_answers
+
+    # Regression: "4.500.000" must NEVER reach sympy as "4.5*.000" (0.0)
+    assert (
+        compare_answers(
+            "4.500.000",
+            "8.015.000",
+            answer_type="expr",
+            source="barandinho_webinstruct",
+        )
+        is False
+    )
+    assert (
+        compare_answers(
+            "4.500.000",
+            "8.015.000",
+            answer_type="expr",
+            source="barandinho_webinstruct",
+            rel_tol=0.0001,
+        )
+        is False
+    )
+    assert (
+        compare_answers(
+            "4.500.000",
+            "4500000",
+            answer_type="expr",
+            source="barandinho_webinstruct",
+        )
+        is True
+    )
+    assert answers_equal("4.500.000", "4500000", answer_type="expr") is True
+    assert answers_equal("4.500.000", "8.015.000", answer_type="expr") is False
+    assert _sympy_equal("4.500.000", "8.015.000") is False
+    assert _sympy_equal("4.500.000", "4500000") is True
+
+    # Both sides reducing to 0 when texts are NOT genuinely zero -> False
+    assert _sympy_equal("1.200.000 * 0", "0") is True  # genuine zero arithmetic
+    assert _sympy_equal("0", "0.0") is True
+    assert _sympy_equal("x - x", "0") is True
+    assert _sympy_equal(".000", ".0000") is False
+    assert (
+        compare_answers(
+            ".000",
+            ".0000",
+            answer_type="expr",
+            source="barandinho_webinstruct",
+            rel_tol=0.0001,
+        )
+        is False
+    )
+    assert (
+        compare_answers(
+            "2.3.4",
+            "5.6.7",
+            answer_type="expr",
+            source="barandinho_webinstruct",
+            rel_tol=0.0001,
+        )
+        is False
+    )
+
+    # Leading-dot ".000" vs "0" must be False on BOTH webinstruct and dapo (both directions)
+    for src in ("barandinho_webinstruct", "barandinho_dapo_math"):
+        for at in ("expr", "float"):
+            assert compare_answers(".000", "0", answer_type=at, source=src, rel_tol=1e-4) is False
+            assert compare_answers("0", ".000", answer_type=at, source=src, rel_tol=1e-4) is False
+
+
+@pytest.mark.parametrize(
+    ("pred", "gold", "answer_type", "source", "rel_tol", "expected"),
+    [
+        # One-sided zero: NO 1e-12 absolute tolerance
+        ("0", "2.15e-23 J", "float", "barandinho_webinstruct", 1e-4, False),
+        ("2.15e-23 J", "0", "float", "barandinho_webinstruct", 1e-4, False),
+        ("0.0000", "6.61 x 10^-23 N", "float", "barandinho_webinstruct", 1e-4, False),
+        ("0", "0", "float", "barandinho_webinstruct", 1e-4, True),
+        ("0", "0.000", "float", "barandinho_webinstruct", 1e-4, True),
+        # Genuine zero with physical / LaTeX / currency units
+        ("0", "0 N", "float", "barandinho_webinstruct", 1e-4, True),
+        ("0", "0J", "float", "barandinho_webinstruct", 1e-4, True),
+        ("0", "0 Volt", "float", "barandinho_webinstruct", 1e-4, True),
+        ("0.0", "0 N ⋅ m", "float", "barandinho_webinstruct", 1e-4, True),
+        ("0", "$0", "float", "barandinho_webinstruct", 1e-4, True),
+        ("0", r"0 \text{ J}", "float", "barandinho_webinstruct", 1e-4, True),
+        ("0", "0 T", "float", "barandinho_webinstruct", 1e-4, True),
+        ("0", "0 N", "expr", "barandinho_webinstruct", 1e-4, True),
+        ("0", "0J", "expr", "barandinho_webinstruct", 1e-4, True),
+        ("0", "0 Volt", "expr", "barandinho_webinstruct", 1e-4, True),
+        ("0.0", "0 N ⋅ m", "expr", "barandinho_webinstruct", 1e-4, True),
+        ("0", "$0", "expr", "barandinho_webinstruct", 1e-4, True),
+    ],
+)
+def test_zero_comparison_strict_and_with_units(
+    pred: str,
+    gold: str,
+    answer_type: str,
+    source: str,
+    rel_tol: float,
+    expected: bool,
+) -> None:
+    from bilgecot.answers import compare_answers
+
+    assert (
+        compare_answers(
+            pred,
+            gold,
+            answer_type=answer_type,
+            source=source,
+            rel_tol=rel_tol,
+        )
+        is expected
+    )
+
+
+@pytest.mark.parametrize(
+    ("pred", "gold", "expected"),
+    [
+        # Requested regression cases
+        ("2", "2Pb(s) + O2(g) -> 2PbO(s)", False),
+        (r"$CH_4(g) + 2O_2(g) \to", "CH_4(g) + 2O_2(g) -> CO_2(g) + 2H_2O(g)", False),
+        ("2SO₂(g) + O₂(g) ⇌ 2SO", "2SO_3(g) ⇌ 2SO_2(g) + O_2(g)", False),
+        (r"H_2S + 2LiOH \to Li_2S + 2H_2O", "H_2S + 2LiOH -> Li_2S + 2H_2O", True),
+        (r"2SO_3(g) \rightleftharpoons 2SO_2(g) + O_2(g)", "2SO_3(g) <-> 2SO_2(g) + O_2(g)", True),
+        # Additional arrow variants & LaTeX / Unicode cleanup
+        (r"A \longrightarrow B", "A ⟶ B", True),
+        (r"A \rightarrow B", "A => B", True),
+        (r"A \leftrightharpoons B", "A <=> B", True),
+        ("A ⇄ B", "A ⇌ B", True),
+        # Reversible vs one-way arrow must NOT be treated as equal
+        ("A ⇌ B", "A → B", False),
+        # \rm, \displaystyle, \,, braces _{...}/^{...}, whitespace, and Unicode sub/superscripts
+        (r"\displaystyle \rm 2\,H_{2}O \to 2H_{2} + O_{2}", "2H_2O -> 2H_2 + O_2", True),
+        (r"SO_{4}^{2-} + H^{+} \to HSO_{4}^{-}", "SO_4^2- + H^+ => HSO_4^-", True),
+        ("SO₄²⁻", "SO₄²⁻", True),
+    ],
+)
+def test_chem_equation_all_arrow_forms(pred: str, gold: str, expected: bool) -> None:
+    from bilgecot.answers import _normalize_chem_equation, answers_equal, compare_answers
+
+    # Check Unicode sub/superscript normalization explicitly
+    assert _normalize_chem_equation("2SO₂(g) + SO₄²⁻") == "2so2(g)+so42-"
+
+    assert (
+        compare_answers(
+            pred,
+            gold,
+            answer_type="expr",
+            source="barandinho_webinstruct",
+            rel_tol=1e-4,
+        )
+        is expected
+    )
+    assert answers_equal(pred, gold, answer_type="expr") is expected
+
+
+@pytest.mark.parametrize(
+    ("pred", "gold", "answer_type", "source", "rel_tol", "expected"),
+    [
+        # Chemical equations containing "→" in expr mode: normalized text equality ONLY
+        (
+            r"$C_6H_6 + 3HNO_3 \rightarrow",
+            "C6H6 + 3HNO3 → C6H3N3O6 + 3H2O",
+            "expr",
+            "barandinho_webinstruct",
+            0.0001,
+            False,
+        ),
+        (
+            "C6H12O6 + 6O2 → 6CO2",
+            "C6H12O6 + 6O2 → 6CO2 + 6H2O",
+            "expr",
+            "barandinho_webinstruct",
+            0.0001,
+            False,
+        ),
+        (
+            "2NaNO3 → 2NaNO2 + O2",
+            "2NaNO3 → 2NaNO2 + O2",
+            "expr",
+            "barandinho_webinstruct",
+            0.0001,
+            True,
+        ),
+        (
+            "2NaNO3  →  2NaNO2 + O2",
+            "2nano3 → 2nano2 + o2",
+            "expr",
+            "barandinho_webinstruct",
+            0.0001,
+            True,
+        ),
+        # Strict easy_rel_tol=0.0001 checks
+        ("142,000", "$141,897", "float", "barandinho_webinstruct", 0.0001, False),
+        ("250", r"248.4 \, \text{mL}", "float", "barandinho_webinstruct", 0.0001, False),
+        ("92,50", "93.0365", "float", "barandinho_webinstruct", 0.0001, False),
+        ("1", "1.0005", "float", "barandinho_webinstruct", 0.0001, False),
+        ("15", "15", "int", "barandinho_dapo_math", 0.0001, True),
+    ],
+)
+def test_compare_answers_chem_arrows_and_easy_rel_tol(
+    pred: str,
+    gold: str,
+    answer_type: str,
+    source: str,
+    rel_tol: float,
+    expected: bool,
+) -> None:
+    from bilgecot.answers import compare_answers
+
+    assert (
+        compare_answers(
+            pred,
+            gold,
+            answer_type=answer_type,
+            source=source,
+            rel_tol=rel_tol,
+        )
+        is expected
+    )
