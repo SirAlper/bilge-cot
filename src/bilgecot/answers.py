@@ -149,7 +149,7 @@ _CHEM_SUB_SUP_TRANS = str.maketrans(
 
 
 def _normalize_chem_equation(raw: str) -> str:
-    """Normalize chemical equation text for strict text-only comparison."""
+    """Normalize chemical equation/formula text for strict CASE-SENSITIVE text-only comparison."""
     s = _strip_latex_wrappers(str(raw))
     # Map reversible arrows to ⇌ and one-way arrows to →
     s = _CHEM_REV_ARROW_RE.sub("⇌", s)
@@ -171,9 +171,64 @@ def _normalize_chem_equation(raw: str) -> str:
         s = nxt
     # Convert Unicode subscripts/superscripts to ASCII
     s = s.translate(_CHEM_SUB_SUP_TRANS)
-    # Strip all whitespace and lowercase
-    s = re.sub(r"\s+", "", s)
-    return _turkish_lower(s)
+    # Strip all whitespace (keep letter casing intact so CO_2 != Co_2, NaCl != NACL)
+    return re.sub(r"\s+", "", s)
+
+
+_PERIODIC_ELEMENTS: frozenset[str] = frozenset(
+    {
+        "H", "He", "Li", "Be", "B", "C", "N", "O", "F", "Ne",
+        "Na", "Mg", "Al", "Si", "P", "S", "Cl", "Ar", "K", "Ca",
+        "Sc", "Ti", "V", "Cr", "Mn", "Fe", "Co", "Ni", "Cu", "Zn",
+        "Ga", "Ge", "As", "Se", "Br", "Kr", "Rb", "Sr", "Y", "Zr",
+        "Nb", "Mo", "Tc", "Ru", "Rh", "Pd", "Ag", "Cd", "In", "Sn",
+        "Sb", "Te", "I", "Xe", "Cs", "Ba", "La", "Ce", "Pr", "Nd",
+        "Pm", "Sm", "Eu", "Gd", "Tb", "Dy", "Ho", "Er", "Tm", "Yb",
+        "Lu", "Hf", "Ta", "W", "Re", "Os", "Ir", "Pt", "Au", "Hg",
+        "Tl", "Pb", "Bi", "Po", "At", "Rn", "Fr", "Ra", "Ac", "Th",
+        "Pa", "U", "Np", "Pu", "Am", "Cm", "Bk", "Cf", "Es", "Fm",
+        "Md", "No", "Lr", "Rf", "Db", "Sg", "Bh", "Hs", "Mt", "Ds",
+        "Rg", "Cn", "Nh", "Fl", "Mc", "Lv", "Ts", "Og",
+    }
+)
+_SORTED_ELEMENTS: tuple[str, ...] = tuple(sorted(_PERIODIC_ELEMENTS, key=len, reverse=True))
+_CHEM_ALGEBRA_OP_RE = re.compile(r"[+\-*^]")
+
+
+def _is_periodic_table_formula(raw: str) -> bool:
+    """Return True iff `raw` (ignoring phase tags and subscripts) consists strictly of real periodic-table elements."""
+    s = _normalize_chem_equation(raw)
+    if not s or _CHEM_ALGEBRA_OP_RE.search(s):
+        return False
+    # Strip phase markers (s), (l), (g), (aq), parentheses, underscores, and digits
+    stripped = re.sub(r"\((?:s|l|g|aq)\)", "", s)
+    stripped = re.sub(r"[()_\d]", "", stripped)
+    if not stripped or not stripped.isalpha() or not stripped.isascii():
+        return False
+    # Exact DP segmentation into periodic-table element symbols (case-sensitive!)
+    n = len(stripped)
+    dp = [False] * (n + 1)
+    dp[0] = True
+    for i in range(n):
+        if not dp[i]:
+            continue
+        for el in _SORTED_ELEMENTS:
+            if stripped.startswith(el, i):
+                dp[i + len(el)] = True
+    return dp[n]
+
+
+def _should_compare_chem_case_sensitive(pred: str, gold: str) -> bool:
+    """Trigger ONLY when no algebra op (+-*/^), at least one side is real elements, and ONLY casing differs."""
+    np_ = _normalize_chem_equation(pred)
+    ng_ = _normalize_chem_equation(gold)
+    if not np_ or not ng_:
+        return False
+    if _CHEM_ALGEBRA_OP_RE.search(np_) or _CHEM_ALGEBRA_OP_RE.search(ng_):
+        return False
+    if np_ == ng_ or np_.lower() != ng_.lower():
+        return False
+    return _is_periodic_table_formula(pred) or _is_periodic_table_formula(gold)
 
 
 def _turkish_lower(text: str) -> str:
@@ -373,6 +428,7 @@ def normalize_number(raw: str, *, answer_type: str | None = None) -> float | Non
     # Track currency/percent markers before stripping
     had_dollar = "$" in raw
     had_percent = "%" in s
+    s = _clean_latex_spacing(s)
     s = s.replace("₺", "").replace("$", "").replace("€", "").replace("%", "").strip()
 
     # Strip trailing punctuation (except decimal/fraction symbols)
@@ -955,6 +1011,9 @@ def answers_equal(
             return p_word == g_word
 
         # 2D. Symbolic / LaTeX expressions via math-verify ($-wrapped first)
+        # Periodic-table formulas differing ONLY in letter case (e.g. CO_2 vs Co_2, NaCl vs NACL) -> False!
+        if _should_compare_chem_case_sensitive(pred_s, gold_s):
+            return False
         # Reject leading-dot / chained-dot zero misparses (e.g. ".000" vs "0") before math-verify
         if (
             (_LEADING_DOT_NUM_RE.search(pred_s) and not _looks_genuinely_zero(pred_s))
@@ -986,7 +1045,9 @@ def answers_equal(
     if _sympy_equal(pred_s, gold_s):
         return True
 
-    # 6. Case-insensitive normalized string fallback
+    # 6. Normalized string fallback (case-sensitive ONLY for real periodic-table formulas differing in case)
+    if _should_compare_chem_case_sensitive(pred_s, gold_s):
+        return False
     return _turkish_lower(_strip_latex_wrappers(pred_s)) == _turkish_lower(
         _strip_latex_wrappers(gold_s)
     )
@@ -1093,6 +1154,18 @@ def _unwrap_text_blocks(s: str) -> str:
     return s
 
 
+_UNIT_FRAC_RE = re.compile(r"\\(?:d|t)?frac\{\s*([^{}]+?)\s*\}\{\s*([^{}]+?)\s*\}")
+
+
+def _clean_latex_spacing(s: str) -> str:
+    """Clean LaTeX negative/thin/escaped spaces (`\\!`, `\\ `, `\\,`) and escaped dollar (`\\$`)."""
+    out = s.replace("\\$", "$")
+    out = out.replace("\\!", "")
+    out = re.sub(r"\\(?=[ ])", "", out)
+    out = out.replace("\\,", "")
+    return out
+
+
 def _looks_like_unit_suffix(rest: str) -> bool:
     """Return True iff `rest` (the text after a numeric value) is a valid physical unit suffix, NOT math/algebra."""
     r = rest.strip().rstrip(".,;")
@@ -1111,13 +1184,19 @@ def _looks_like_unit_suffix(rest: str) -> bool:
     unwrapped = _unwrap_text_blocks(r_no_exp)
     if "," in unwrapped:
         return False
+    # Convert LaTeX fraction units like \frac{N}{C} -> N/C before checking remaining backslash commands
+    for _ in range(3):
+        nxt = _UNIT_FRAC_RE.sub(lambda m: f"{m.group(1).strip()}/{m.group(2).strip()}", unwrapped)
+        if nxt == unwrapped:
+            break
+        unwrapped = nxt
     # Remove degree markers and LaTeX spacing/multiplication commands
     unwrapped = _PHYS_DEG_RE.sub(" ", unwrapped)
     unwrapped = re.sub(r"\\mu\b", "μ", unwrapped)
     unwrapped = unwrapped.replace("µ", "μ")
     unwrapped = re.sub(r"μ\s+([A-Za-z])", r"μ\1", unwrapped)
     unwrapped = re.sub(r"\\(?:cdot|times|rm|left|right|[,;! ]|quad|qquad)", " ", unwrapped)
-    # Any remaining backslash command means non-unit LaTeX (e.g. \pi, \alpha, \frac)
+    # Any remaining backslash command means non-unit LaTeX (e.g. \pi, \alpha, \sqrt)
     if "\\" in unwrapped:
         return False
     # Check that remaining punctuation is only unit separators (incl. Unicode dot operator ⋅)
@@ -1137,6 +1216,12 @@ def _canonicalize_unit_suffix(rest: str) -> str | None:
     if not r:
         return None
     u = _unwrap_text_blocks(r)
+    # Convert LaTeX fraction units like \frac{N}{C} -> N/C
+    for _ in range(3):
+        nxt = _UNIT_FRAC_RE.sub(lambda m: f"{m.group(1).strip()}/{m.group(2).strip()}", u)
+        if nxt == u:
+            break
+        u = nxt
     u = re.sub(r"\\mu\b", "μ", u)
     u = u.replace("µ", "μ")
     u = re.sub(r"μ\s+([A-Za-z])", r"μ\1", u)
@@ -1186,6 +1271,9 @@ def _canonicalize_unit_suffix(rest: str) -> str | None:
     u = re.sub(r"\s*\^\s*", "^", u)
     u = re.sub(r"\s*([/*()])\s*", r"\1", u)
     u = re.sub(r"\s+", "*", u)
+    # Case-sensitive molarity equivalence: M <-> mol/L (NEVER conflate M with m!)
+    if u in {"M", "mol/L", "mol/l"}:
+        return "mol/L"
     if u in {"J/Kmol", "J/(Kmol)", "J/(K*mol)", "J/(mol*K)", "J*K^-1*mol^-1"}:
         return "J/(K*mol)"
     if u in {"m/s^2", "m*s^-2"}:
@@ -1201,7 +1289,9 @@ def _normalize_number_en(raw: str) -> float | None:
     """Parse an English-locale number ('.' decimal, ',' thousands) without Turkish dot-thousands misread."""
     if not raw:
         return None
-    s = raw.strip()
+    s = _clean_latex_spacing(raw.strip())
+    if s.endswith("$") and not s.startswith("$"):
+        s = re.sub(r"\s*\$+\s*$", "", s).strip()
     m_num = _EN_PLAIN_NUM_RE.match(s)
     if m_num:
         cleaned = m_num.group(1).replace(",", "")
@@ -1238,17 +1328,20 @@ def _parse_physical_with_meta(
         raise ValueError(f"Unsupported number_locale: {number_locale!r} (expected 'tr' or 'en')")
     if not raw:
         return None
+    # Clean LaTeX spacing (\!, \ , \,) and escaped currency (\$) before unwrapping/parsing
+    raw_clean = _clean_latex_spacing(str(raw).strip())
     # Unwrap inline $...$ pairs BEFORE _strip_latex_wrappers (e.g. "$2.85 \times 10^4$ moles")
-    raw_unwrapped = re.sub(r"\$([^$]+)\$", r"\1", str(raw).strip())
+    raw_unwrapped = re.sub(r"\$([^$]+)\$", r"\1", raw_clean)
     s = _strip_latex_wrappers(raw_unwrapped)
     s = re.sub(r"\\(?:left|right)\b", "", s)
     s = re.sub(r"\\mu\b", "μ", s)
-    s = re.sub(r"\\[,;! ]|\\quad|\\qquad|\\approx|\\sim|~", " ", s)
+    s = re.sub(r"\\[;]|\\quad|\\qquad|\\approx|\\sim|~", " ", s)
     s = s.strip().rstrip(".,;")
     if not s:
         return None
 
-    # Strip short variable assignment prefix ONLY if LHS is a simple variable and RHS has no '='
+    # Check trailing escaped \$ as currency unit as well as bare $
+    s = re.sub(r"\s*\$+\s*$", "", s).strip() if s.endswith("$") and not s.startswith("$") else s
     if "=" in s:
         if s.count("=") == 1:
             lhs, rhs = s.split("=", 1)
