@@ -23,6 +23,7 @@ dependencies = [
 
 [dependency-groups]
 dev = [
+    "accelerate>=1.16.0",
     "pytest",
 ]
 

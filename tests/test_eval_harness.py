@@ -311,12 +311,14 @@ def _install_fake_vllm(monkeypatch: pytest.MonkeyPatch, fake_tok: object) -> dic
             prompts: list,
             sampling_params: _FakeSamplingParams,
             use_tqdm: bool = False,
+            lora_request: object = None,
         ) -> list[_FakeRequestOutput]:
             recorder["generate_calls"].append(
                 {
                     "prompts": prompts,
                     "sampling_params": sampling_params.kwargs,
                     "use_tqdm": use_tqdm,
+                    "lora_request": lora_request,
                 }
             )
             n = int(sampling_params.kwargs.get("n", 1))
@@ -337,7 +339,59 @@ def _install_fake_vllm(monkeypatch: pytest.MonkeyPatch, fake_tok: object) -> dic
     fake_mod.LLM = _FakeLLM  # type: ignore[attr-defined]
     fake_mod.SamplingParams = _FakeSamplingParams  # type: ignore[attr-defined]
     monkeypatch.setitem(sys.modules, "vllm", fake_mod)
+
+    class _FakeLoRARequest:
+        def __init__(self, lora_name: str, lora_int_id: int, lora_path: str) -> None:
+            self.lora_name = lora_name
+            self.lora_int_id = lora_int_id
+            self.lora_path = lora_path
+
+    fake_lora_pkg = types.ModuleType("vllm.lora")
+    fake_lora_req = types.ModuleType("vllm.lora.request")
+    fake_lora_req.LoRARequest = _FakeLoRARequest  # type: ignore[attr-defined]
+    monkeypatch.setitem(sys.modules, "vllm.lora", fake_lora_pkg)
+    monkeypatch.setitem(sys.modules, "vllm.lora.request", fake_lora_req)
     return recorder
+
+
+def test_vllm_backend_lora_support_and_default_unchanged(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    fake_tok = _FakeTokenizer(bos_token_id=0)
+    recorder = _install_fake_vllm(monkeypatch, fake_tok)
+
+    # Without lora_path: enable_lora NOT set, lora_request is None
+    b_base = VLLMBackend("BILGEM-AI/Bilge-9B-base", dtype="half")
+    assert "enable_lora" not in recorder["init_kwargs"]
+    b_base.generate_batch(
+        ["Soru: 1+1?"],
+        max_new_tokens=16,
+        temperature=0.0,
+        top_p=1.0,
+        repetition_penalty=1.0,
+        stop_sequences=[],
+        seed=0,
+        add_bos=True,
+    )
+    assert recorder["generate_calls"][-1]["lora_request"] is None
+
+    # With lora_path: enable_lora=True, max_lora_rank=32, LoRARequest passed
+    b_lora = VLLMBackend("BILGEM-AI/Bilge-9B-base", dtype="half", lora_path="/tmp/my_adapter")
+    assert recorder["init_kwargs"]["enable_lora"] is True
+    assert recorder["init_kwargs"]["max_lora_rank"] == 32
+    b_lora.generate_batch(
+        ["Soru: 1+1?"],
+        max_new_tokens=16,
+        temperature=0.0,
+        top_p=1.0,
+        repetition_penalty=1.0,
+        stop_sequences=[],
+        seed=0,
+        add_bos=True,
+    )
+    req = recorder["generate_calls"][-1]["lora_request"]
+    assert req is not None
+    assert req.lora_path == "/tmp/my_adapter"
 
 
 def test_vllm_backend_sets_generation_config_vllm_and_batches_token_ids(

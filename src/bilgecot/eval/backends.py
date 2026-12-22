@@ -227,6 +227,8 @@ class VLLMBackend:
         dtype: str = "bfloat16",
         gpu_memory_utilization: float | None = None,
         generation_config: str = "vllm",
+        lora_path: str | None = None,
+        max_lora_rank: int = 32,
     ) -> None:
         from vllm import LLM
 
@@ -240,6 +242,14 @@ class VLLMBackend:
             kwargs["max_model_len"] = max_model_len
         if gpu_memory_utilization is not None:
             kwargs["gpu_memory_utilization"] = gpu_memory_utilization
+        self.lora_path = lora_path
+        self._lora_request: Any = None
+        if lora_path is not None:
+            from vllm.lora.request import LoRARequest
+
+            kwargs["enable_lora"] = True
+            kwargs["max_lora_rank"] = int(max_lora_rank)
+            self._lora_request = LoRARequest("bilgecot_adapter", 1, str(lora_path))
         self.llm = LLM(**kwargs)
         self.tokenizer = self.llm.get_tokenizer()
 
@@ -277,7 +287,12 @@ class VLLMBackend:
             stop=stop_sequences or None,
             seed=int(seed),
         )
-        outputs = self.llm.generate(token_prompts, params, use_tqdm=True)
+        if self._lora_request is not None:
+            outputs = self.llm.generate(
+                token_prompts, params, use_tqdm=True, lora_request=self._lora_request
+            )
+        else:
+            outputs = self.llm.generate(token_prompts, params, use_tqdm=True)
 
         batch_results: list[list[GenerationResult]] = []
         for req_out in outputs:

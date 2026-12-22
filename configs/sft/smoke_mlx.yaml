@@ -1,0 +1,25 @@
+# Faz 6.1: Mac MLX 4-bit duman testi (yalnızca hattı doğrulamak için; <= 10 dk)
+model_path: "models/bilge-9b-4bit-head8"
+tokenizer_dir: "models/bilge-9b-tokenizer-plain"
+subset_path: "data/processed/subsets/v1/smoke-64.jsonl"
+manifest_path: "data/processed/subsets/v1/manifest.json"
+outputs_dir: "outputs/runs"
+
+max_len: 1024
+batch_size: 1
+iters: 20
+grad_checkpoint: true
+num_layers: 8  # son 8 katmana LoRA
+lora_rank: 8
+lora_alpha: 16
+lora_dropout: 0.0
+learning_rate: 1.0e-4
+seed: 0
+
+eval_samples: 8
+max_minutes: 10
+repetition_penalty: 1.0
+max_new_tokens: 256
+gen_prompts:
+  - "Bir kutuda 12 elma ve 8 armut vardır. 5 meyve yenirse kaç meyve kalır?"
+  - "Kenar uzunluğu 6 cm olan bir karenin çevresi ve alanı kaçtır?"

@@ -340,7 +340,10 @@ def test_all_third_party_imports_declared_in_pyproject_or_notebooks() -> None:
                         pkg = re.split(r"[\s\[;<>=!~]", raw_tok, maxsplit=1)[0]
                         if pkg:
                             pip_pkgs.add(_norm_pkg(pkg))
-            cleaned = "\n".join("" if ln.lstrip().startswith("!") else ln for ln in src.splitlines())
+            cleaned = "\n".join(
+                (ln[: len(ln) - len(ln.lstrip())] + "pass") if ln.lstrip().startswith("!") else ln
+                for ln in src.splitlines()
+            )
             tree = ast.parse(cleaned)
             for node in ast.walk(tree):
                 if isinstance(node, ast.Import):
@@ -401,4 +404,56 @@ def test_all_third_party_imports_declared_in_pyproject_or_notebooks() -> None:
                 missing.append(f"{nb_name}: {mod} (expected dist {dist!r})")
 
     assert not missing, "Undeclared third-party imports:\n" + "\n".join(missing)
+
+
+def test_kaggle_sft_notebook_structure_and_rules() -> None:
+    nb_path = Path("notebooks/kaggle_sft.ipynb")
+    assert nb_path.is_file(), "notebooks/kaggle_sft.ipynb must exist"
+
+    nb = json.loads(nb_path.read_text(encoding="utf-8"))
+    assert nb["nbformat"] == 4
+    assert isinstance(nb["cells"], list) and len(nb["cells"]) >= 5
+
+    # Every cell output must be empty
+    for idx, cell in enumerate(nb["cells"]):
+        if cell.get("cell_type") == "code":
+            assert cell.get("outputs") == [], f"Cell {idx} must have empty outputs"
+            assert cell.get("execution_count") is None
+
+    code_cells = [
+        "".join(cell.get("source", []))
+        for cell in nb["cells"]
+        if cell.get("cell_type") == "code"
+    ]
+    code_source = "\n".join(code_cells)
+    all_source = "\n".join("".join(cell.get("source", [])) for cell in nb["cells"])
+
+    # Security & secrets: HF_TOKEN via Kaggle Secrets only; NO HF push; NO login()
+    assert "UserSecretsClient" in code_source
+    assert "HF_TOKEN" in code_source
+    assert "login(" not in code_source
+    assert "push_to_hub" not in all_source
+    assert "SFTTrainer" not in all_source
+    assert re.search(r"hf_[A-Za-z0-9]{20,}", all_source) is None
+
+    # Config knobs & subprocess execution
+    assert "BRANCH =" in code_source
+    assert "MODE =" in code_source
+    assert "SUBSET =" in code_source
+    assert 'RUN_ID = f"{SUBSET}_{ENGINE}_{MODE}"' in code_source
+    assert "scripts/train_sft_kaggle.py" in code_source
+    assert "--tokenizer-dir" in code_source
+    assert "tokenizer_manifest.json" in code_source or '/ "tokenizer"' in code_source or '"tokenizer"' in code_source
+    assert 'PYTHONPATH="src"' in code_source or "PYTHONPATH=src" in code_source
+    assert "subprocess" in code_source
+    assert "/kaggle/input" in code_source
+    assert "/kaggle/working" in code_source
+    assert "--resume" in code_source
+    assert "checkpoint-" in code_source
+    assert "trainer_state.json" in code_source
+    assert '"partial"' in code_source
+    assert "manifest.json" in code_source
+    assert "run.json" in code_source
+    assert "metrics.jsonl" in code_source
+    assert "transformers.__version__" in code_source
 
