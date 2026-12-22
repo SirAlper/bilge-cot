@@ -1,0 +1,156 @@
+# Faz 5: Ücretsiz yol alt kümeleri yapılandırması (<= 4096 token; tam yol ve enthink yok)
+version: "v1"
+seed: 0
+max_total_tokens: 4096
+tokenizer_dir: "models/bilge-9b-tokenizer-plain"
+buckets:
+  short_max: 1000
+  medium_max: 2500
+  long_max: 4096
+
+inputs:
+  sft_all: "data/processed/sft_all.jsonl"
+  sft_trans: "data/processed/sft_trans.jsonl"
+  sft_val: "data/processed/sft_val.jsonl"
+
+outputs:
+  out_dir: "data/processed/subsets/v1"
+  manifest: "data/processed/subsets/v1/manifest.json"
+  report_md: "reports/subsets.md"
+
+# Soru metninden silinecek YALNIZCA cevap biçimi isteyen \boxed{} yönerge cümleleri
+# (sft_trans.jsonl'daki 8.152 \boxed içeren sorunun sıklık analizinden üretilmiştir)
+instruction_keep_cues:
+  - "biçimindedir"
+  - "biçiminde"
+  - "m + n"
+  - "m+n"
+  - "değerini verin"
+  - "değerini bulun"
+  - "yüzde cinsinden"
+  - "ondalık"
+  - "yuvarla"
+  - "basamak"
+
+instruction_patterns:
+  # "(Lütfen) (nihai/son/final/...) cevabınızı|yanıtınızı ... \boxed{} içinde döndürün/verin/yazın."
+  - "(?:^|\\s)(?:lütfen\\s+)?(?:(?:nihai|son|final|doğru|sonuç|döndürülmüş|kutu(?:nun|cu)?\\s+için(?:de(?:ki)?|e\\s+alınmış)?|kutunuzdaki|kutulu\\s+olarak|dizinin|diziniz|dörtgenin|dönüşünüzü)\\s+)*(?:cevabınızı|yanıtınızı|cevabını|yanıtını|sonucunuzu|sonuçlarınızı|sonucu|dönüşünüzü)\\s+(?:(?:son|nihai)\\s+olarak\\s+)?(?:\\\\\\[\\s*\\\\{1,3}boxed\\{\\s*\\}\\s*\\\\\\]|\\$\\s*\\\\{1,3}boxed\\{\\s*\\}\\s*\\$|\\\\{1,3}boxed\\{\\s*\\}|\\\\\\[boxed(?:\\{\\})?\\\\\\]|\\\\_boxed\\{\\s*\\})\\s*(?:için(?:de(?:ki)?|e)|ifadesi\\s+içinde)?\\s*(?:döndürün|veriniz|verin|yazınız|yazın|belirtin|sonlandırın)?\\s*[.!]?"
+  # "Döndürün nihai cevabınızı \boxed{} içinde."
+  - "(?:^|\\s)(?:lütfen\\s+)?(?:döndürün|veriniz|verin|yazınız|yazın)\\s+(?:(?:nihai|son|final)\\s+)?(?:cevabınızı|yanıtınızı)\\s+(?:\\\\\\[\\s*\\\\{1,3}boxed\\{\\s*\\}\\s*\\\\\\]|\\$\\s*\\\\{1,3}boxed\\{\\s*\\}\\s*\\$|\\\\{1,3}boxed\\{\\s*\\})\\s*(?:için(?:de(?:ki)?|e))?\\s*[.!]?"
+  # "Kutu içinde / içine alınmış nihai cevabınızı döndürün \boxed{}."
+  - "(?:^|\\s)(?:kutu(?:nun|cu)?\\s+için(?:de(?:ki)?|e\\s+alınmış)|kutulu\\s+olarak)\\s+(?:(?:nihai|son|final)\\s+)?(?:cevabınızı|yanıtınızı)\\s+(?:döndürün|veriniz|verin|yazınız|yazın)\\s*(?:\\\\\\[\\s*\\\\{1,3}boxed\\{\\s*\\}\\s*\\\\\\]|\\$\\s*\\\\{1,3}boxed\\{\\s*\\}\\s*\\$|\\\\{1,3}boxed\\{\\s*\\})\\s*[.!]?"
+  # "\boxed{} içinde (nihai/son/final) cevabınızı döndürün/verin/belirtin/sonlandırın."
+  - "(?:^|\\s)(?:lütfen\\s+)?(?:``)?(?:\\\\\\[\\s*\\\\{1,3}boxed\\{\\s*\\}\\s*\\\\\\]|\\$\\s*\\\\{1,3}boxed\\{\\s*\\}\\s*\\$|\\\\{1,3}boxed\\{\\s*\\})(?:``)?\\s*\\\\?\\s*(?:için(?:de(?:ki)?|e)|ifadesi\\s+içinde)\\s*(?:(?:nihai|son|final)\\s+)?(?:cevabınızı|yanıtınızı)?\\s*(?:döndürün|veriniz|verin|yazınız|yazın|belirtin|sonlandırın)?\\s*[.!]?"
+  # İngilizce çeviri sızıntısı: "Return your final response/answer within \boxed{}."
+  - "(?:^|\\s)return\\s+your\\s+final\\s+(?:response|answer)\\s+(?:within|in)\\s+\\\\{1,3}boxed\\{\\s*\\}\\s*[.!]?"
+  # Satır/metin sonundaki tek başına boş \boxed{} / $\boxed{}$. / \[\boxed{}\].
+  - "(?:^|\\s)(?:\\\\\\[\\s*\\\\{1,3}boxed\\{\\s*\\}\\s*\\\\\\]|\\$\\s*\\\\{1,3}boxed\\{\\s*\\}\\s*\\$|\\\\{1,3}boxed\\{\\s*\\})\\s*[.!]?\\s*(?=$|\\n)"
+
+eligibility:
+  manual_exclude_ids:
+    "openthoughts_tr_18k:9577": "nefret içeriği"
+    "openthoughts_tr_18k:2321": "matematik dışı"
+    "openthoughts_tr_18k:2432": "matematik dışı"
+    "openthoughts_tr_18k:4576": "formül eksik"
+    "openthoughts_tr_18k:1393": "formül eksik"
+    "openthoughts_tr_18k:1616": "formül eksik"
+  exclude_easy_true: true
+  required_consistency: "consistent"
+  require_boxed_after_think: true
+  allowed_domains:
+    - "math"
+    - "science"
+  # Türkçe büyük/küçük harf (İ/ı) normalize edilerek eşleştirilir
+  figure_patterns:
+    - "\\[asy\\]"
+    - "grafi[ğg]ini\\s+çiz"
+    - "grafik\\s+çiz"
+    - "diyagramını\\s+çiz"
+    - "(?:aşağıdaki|yukarıdaki)\\s+(?:şekil|şekle|şekli|şekilde|grafik|grafiğe|grafiği|grafikte|tablo|tabloya|tabloyu|tabloda|diyagram)"
+    - "(?:^|[.!?]\\s+|\\n+)şekildeki"
+    - "verilen\\s+şekildeki"
+    - "şekilde\\s+gösterilen"
+    - "resimde\\s+gösterildiği"
+    - "şekil\\s+üzerinde"
+    - "şekle\\s+göre"
+    - "grafiğe\\s+göre"
+    - "tabloya\\s+göre"
+    - "\\.(?:png|jpg|gif)\\b"
+    - "!\\["
+  # Kesik / eksik soru filtresi (yönerge temizliğinden sonra, şık listesi yoksa uygulanır)
+  incomplete_question:
+    enabled: true
+    min_chars: 25
+    short_exempt_chars:
+      - "?"
+      - "$"
+      - "\\"
+    trailing_incomplete_chars:
+      - ":"
+      - ","
+    choice_min_distinct_labels: 2
+    choice_label_patterns:
+      - "\\\\(?:textbf|text|mathrm)\\{\\s*\\(([A-Ea-e])\\)\\s*\\}"
+      - "\\\\textbf\\{\\s*([A-Ea-e])[.):]\\s*\\}"
+      - "(?:^|\\s)\\(([A-Ea-e])\\)(?=\\s|$)"
+      - "(?:^|\\n)\\s*([A-Ea-e])[.):](?=\\s|$)"
+      - "(?:^|\\s)([A-E])[.):](?=\\s)"
+    # Ayraçsız ardışık şıklar: "\nA 76\nB 77" veya "A 10 B 12 C 15" (A ve B sırayla, ardından sayı/sembol)
+    # "A noktası ile B noktası" şık SAYILMAZ.
+    bare_sequential_choice_patterns:
+      - "(?:^|[\\s?.,;:])A\\s+(?:[-+$₺€£\\\\(]|\\d)\\S*(?:\\s+\\S+){0,3}\\s+B\\s+(?:[-+$₺€£\\\\(]|\\d)"
+    question_word_patterns:
+      - "\\?"
+      - "\\bnedir\\b"
+      - "\\bkaç"
+      - "\\bhangi"
+      - "\\bne\\s+kadar\\b"
+      - "\\bnasıl\\b"
+      - "\\bkim(?:ler|dir|in|e)?\\b"
+      - "\\b(?:mıdır|midir|mudur|müdür)\\b"
+      - "\\bnelerdir\\b"
+      - "\\bnerede\\b"
+      - "\\bniçin\\b"
+      - "\\bneden\\b"
+      - "\\bne\\s+zaman\\b"
+    imperative_patterns:
+      - "\\b(?:bul|hesapla|belirle|göster|kanıtla|çöz|yaz|ver|sadeleştir|karşılaştır|sırala|seç|ifade\\s+ed|tahmin\\s+ed|çevir|dönüştür|oluştur|incele|açıkla|belirt|değerlendir|sınıflandır|işaretle|ispatla|tamamla|düzenle|ayırt\\s+ed|çiz|elde\\s+ed|tespit\\s+ed|formüle\\s+ed|yorumla|tanımla|listele|sağla|doğrula|ayır|çıkar|ekle|böl|çarp|topla|kullan|kur|uygula)(?:y)?(?:ın|in|un|ün|ınız|iniz|unuz|ünüz)\\b"
+    blank_patterns:
+      - "_{3,}"
+      - "\\(\\s*\\)"
+      - "\\[\\s*\\]"
+
+proportions:
+  bucket_mid:
+    medium: 0.57
+    long: 0.43
+  domain:
+    math: 0.60
+    science: 0.40
+  choice_fraction: 0.10
+
+sizes:
+  s2k_mid: 2000
+  s1k_mid: 1000
+  s1k_mix_total: 1000
+  s1k_mix_short: 500
+  s1k_mix_mid: 500
+  s1k_trans: 1000
+  s1k_match: 1000
+  val_200: 200
+  smoke_64: 64
+
+match:
+  allowed_domain: "math"
+  initial_token_tolerance: 100
+  tolerance_step: 50
+  max_token_tolerance: 300
+  answer_type_groups:
+    choice:
+      - "choice"
+    numeric:
+      - "int"
+      - "float"
+      - "frac"
+    expr:
+      - "expr"
