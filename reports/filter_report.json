@@ -1,0 +1,283 @@
+{
+  "run_id": "filter_free_v1",
+  "git_hash": "c6d062b-dirty",
+  "seed": 0,
+  "profile": "free",
+  "limit": null,
+  "workers": 6,
+  "webinstruct_rel_tol": 0.01,
+  "lang_metric_version": "v2_formula_filter",
+  "yks_present": false,
+  "eval_file_hashes_sha256": {
+    "gsm8k_tr.jsonl": "d8472843a627dc5b1a47ab6687b0539d7f7c1fe9434399d93da2f294e9e78457",
+    "gsm8k_tr_sub200.jsonl": "4b3ea0284ca2fed1c227e6339d8a80acd668d1d2312af4277b4b8a3af604a071",
+    "math500_tr.jsonl": "8b1529d05960d32fa10e68e9aea72696c2cefb33917214971424fa87620bc19c",
+    "yerli_tr_mini.jsonl": "02c1a0a74929ebab5dfdd1adc71fa5cd4452304da7bc079ecffff97d9bbbcb25"
+  },
+  "splits": {
+    "cold": {
+      "traces_in": 106996,
+      "traces_kept": 67626,
+      "traces_rejected": 39370,
+      "keep_rate": 0.63204,
+      "questions_in": 41971,
+      "questions_kept": 31544,
+      "filter_counts": {
+        "format": 13,
+        "foreign_script": 4865,
+        "length": 31697,
+        "short_think": 4,
+        "repetition": 54,
+        "wrong_answer": 590,
+        "consistency": 285,
+        "eval_ngram13": 15,
+        "language": 1847
+      },
+      "per_source": {
+        "barandinho_dapo_math": {
+          "traces_in": 51847,
+          "traces_kept": 30407,
+          "keep_rate": 0.58648,
+          "questions_in": 12284,
+          "questions_kept": 8450,
+          "rejected_by_filter": {
+            "format": 11,
+            "foreign_script": 175,
+            "length": 20579,
+            "short_think": 1,
+            "repetition": 48,
+            "wrong_answer": 0,
+            "consistency": 53,
+            "eval_ngram13": 15,
+            "language": 558
+          }
+        },
+        "barandinho_dapo_math_original": {
+          "traces_in": 27,
+          "traces_kept": 5,
+          "keep_rate": 0.18519,
+          "questions_in": 27,
+          "questions_kept": 5,
+          "rejected_by_filter": {
+            "format": 0,
+            "foreign_script": 0,
+            "length": 22,
+            "short_think": 0,
+            "repetition": 0,
+            "wrong_answer": 0,
+            "consistency": 0,
+            "eval_ngram13": 0,
+            "language": 0
+          }
+        },
+        "barandinho_webinstruct": {
+          "traces_in": 55122,
+          "traces_kept": 37214,
+          "keep_rate": 0.67512,
+          "questions_in": 29660,
+          "questions_kept": 23089,
+          "rejected_by_filter": {
+            "format": 2,
+            "foreign_script": 4690,
+            "length": 11096,
+            "short_think": 3,
+            "repetition": 6,
+            "wrong_answer": 590,
+            "consistency": 232,
+            "eval_ngram13": 0,
+            "language": 1289
+          }
+        }
+      },
+      "length_buckets": {
+        "long": 24523,
+        "medium": 32513,
+        "short": 10590
+      },
+      "consistency_counts": {
+        "consistent": 66425,
+        "unknown": 1201
+      },
+      "length_histogram": {
+        "[0, 500)": 2012,
+        "[500, 1000)": 8578,
+        "[1000, 1500)": 10797,
+        "[1500, 2000)": 11032,
+        "[2000, 2500)": 10666,
+        "[2500, 3000)": 9221,
+        "[3000, 3500)": 7863,
+        "[3500, 4096)": 7449,
+        "[4096, 8192)": 8,
+        "[8192, 16384)": 0
+      },
+      "tr_ratio_histogram": {
+        "[0.95, 0.96)": 845,
+        "[0.96, 0.97)": 1574,
+        "[0.97, 0.98)": 2703,
+        "[0.98, 0.99)": 5582,
+        "[0.99, 1)": 56922
+      },
+      "over_4096_count": 31697,
+      "over_4096_measured": 102118,
+      "over_4096_rate": 0.3104
+    },
+    "val": {
+      "traces_in": 1276,
+      "traces_kept": 798,
+      "traces_rejected": 478,
+      "keep_rate": 0.62539,
+      "questions_in": 500,
+      "questions_kept": 377,
+      "filter_counts": {
+        "format": 0,
+        "foreign_script": 62,
+        "length": 380,
+        "short_think": 0,
+        "repetition": 0,
+        "wrong_answer": 8,
+        "consistency": 7,
+        "eval_ngram13": 0,
+        "language": 21
+      },
+      "per_source": {
+        "barandinho_dapo_math": {
+          "traces_in": 626,
+          "traces_kept": 378,
+          "keep_rate": 0.60383,
+          "questions_in": 147,
+          "questions_kept": 108,
+          "rejected_by_filter": {
+            "format": 0,
+            "foreign_script": 0,
+            "length": 240,
+            "short_think": 0,
+            "repetition": 0,
+            "wrong_answer": 0,
+            "consistency": 1,
+            "eval_ngram13": 0,
+            "language": 7
+          }
+        },
+        "barandinho_webinstruct": {
+          "traces_in": 650,
+          "traces_kept": 420,
+          "keep_rate": 0.64615,
+          "questions_in": 353,
+          "questions_kept": 269,
+          "rejected_by_filter": {
+            "format": 0,
+            "foreign_script": 62,
+            "length": 140,
+            "short_think": 0,
+            "repetition": 0,
+            "wrong_answer": 8,
+            "consistency": 6,
+            "eval_ngram13": 0,
+            "language": 14
+          }
+        }
+      },
+      "length_buckets": {
+        "long": 299,
+        "medium": 390,
+        "short": 109
+      },
+      "consistency_counts": {
+        "consistent": 782,
+        "unknown": 16
+      },
+      "length_histogram": {
+        "[0, 500)": 17,
+        "[500, 1000)": 92,
+        "[1000, 1500)": 131,
+        "[1500, 2000)": 119,
+        "[2000, 2500)": 140,
+        "[2500, 3000)": 113,
+        "[3000, 3500)": 94,
+        "[3500, 4096)": 92,
+        "[4096, 8192)": 0,
+        "[8192, 16384)": 0
+      },
+      "tr_ratio_histogram": {
+        "[0.95, 0.96)": 10,
+        "[0.96, 0.97)": 17,
+        "[0.97, 0.98)": 32,
+        "[0.98, 0.99)": 74,
+        "[0.99, 1)": 665
+      },
+      "over_4096_count": 380,
+      "over_4096_measured": 1214,
+      "over_4096_rate": 0.31301
+    },
+    "trans": {
+      "traces_in": 15473,
+      "traces_kept": 11902,
+      "traces_rejected": 3571,
+      "keep_rate": 0.76921,
+      "questions_in": 15425,
+      "questions_kept": 11871,
+      "filter_counts": {
+        "format": 0,
+        "foreign_script": 22,
+        "length": 3239,
+        "short_think": 6,
+        "repetition": 60,
+        "wrong_answer": 6,
+        "consistency": 113,
+        "eval_ngram13": 7,
+        "language": 118
+      },
+      "per_source": {
+        "openthoughts_tr_18k": {
+          "traces_in": 15473,
+          "traces_kept": 11902,
+          "keep_rate": 0.76921,
+          "questions_in": 15425,
+          "questions_kept": 11871,
+          "rejected_by_filter": {
+            "format": 0,
+            "foreign_script": 22,
+            "length": 3239,
+            "short_think": 6,
+            "repetition": 60,
+            "wrong_answer": 6,
+            "consistency": 113,
+            "eval_ngram13": 7,
+            "language": 118
+          }
+        }
+      },
+      "length_buckets": {
+        "long": 10572,
+        "medium": 1329,
+        "short": 1
+      },
+      "consistency_counts": {
+        "consistent": 10420,
+        "unknown": 1482
+      },
+      "length_histogram": {
+        "[0, 500)": 0,
+        "[500, 1000)": 1,
+        "[1000, 1500)": 3,
+        "[1500, 2000)": 157,
+        "[2000, 2500)": 1165,
+        "[2500, 3000)": 2998,
+        "[3000, 3500)": 3915,
+        "[3500, 4096)": 3652,
+        "[4096, 8192)": 11,
+        "[8192, 16384)": 0
+      },
+      "tr_ratio_histogram": {
+        "[0.95, 0.96)": 57,
+        "[0.96, 0.97)": 90,
+        "[0.97, 0.98)": 178,
+        "[0.98, 0.99)": 526,
+        "[0.99, 1)": 11051
+      },
+      "over_4096_count": 3239,
+      "over_4096_measured": 15451,
+      "over_4096_rate": 0.20963
+    }
+  }
+}

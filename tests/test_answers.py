@@ -540,8 +540,8 @@ def test_zero_comparison_strict_and_with_units(
 def test_chem_equation_all_arrow_forms(pred: str, gold: str, expected: bool) -> None:
     from bilgecot.answers import _normalize_chem_equation, answers_equal, compare_answers
 
-    # Check Unicode sub/superscript normalization explicitly
-    assert _normalize_chem_equation("2SO₂(g) + SO₄²⁻") == "2so2(g)+so42-"
+    # Check Unicode sub/superscript normalization explicitly (case-sensitive!)
+    assert _normalize_chem_equation("2SO₂(g) + SO₄²⁻") == "2SO2(g)+SO42-"
 
     assert (
         compare_answers(
@@ -590,7 +590,7 @@ def test_chem_equation_all_arrow_forms(pred: str, gold: str, expected: bool) -> 
             "expr",
             "barandinho_webinstruct",
             0.0001,
-            True,
+            False,
         ),
         # Strict easy_rel_tol=0.0001 checks
         ("142,000", "$141,897", "float", "barandinho_webinstruct", 0.0001, False),
@@ -601,6 +601,58 @@ def test_chem_equation_all_arrow_forms(pred: str, gold: str, expected: bool) -> 
     ],
 )
 def test_compare_answers_chem_arrows_and_easy_rel_tol(
+    pred: str,
+    gold: str,
+    answer_type: str,
+    source: str,
+    rel_tol: float,
+    expected: bool,
+) -> None:
+    from bilgecot.answers import compare_answers
+
+    assert (
+        compare_answers(
+            pred,
+            gold,
+            answer_type=answer_type,
+            source=source,
+            rel_tol=rel_tol,
+        )
+        is expected
+    )
+
+
+@pytest.mark.parametrize(
+    ("pred", "gold", "answer_type", "source", "rel_tol", "expected"),
+    [
+        # LaTeX spacing \! and \ , trailing \$
+        (r"1,\!484,\!000", "$1,484,000", "expr", "barandinho_webinstruct", 0.01, True),
+        (r"3,183,600 \ \$", "$3,183,600.00", "expr", "barandinho_webinstruct", 0.01, True),
+        (r"1,\!484,\!000", "$1,484,000", "int", "barandinho_webinstruct", 0.01, True),
+        (r"3,183,600 \ \$", "$3,183,600.00", "float", "barandinho_webinstruct", 0.01, True),
+        # M <-> mol/L and \frac{N}{C} -> N/C
+        (r"0.568 \text{ M}", "0.57 mol/L", "expr", "barandinho_webinstruct", 0.01, True),
+        (r"0.568 \text{ M}", "0.57 mol/L", "float", "barandinho_webinstruct", 0.01, True),
+        (r"0.997 \frac{N}{C}", "0.997 N/C", "expr", "barandinho_webinstruct", 0.01, True),
+        (r"0.997 \frac{N}{C}", "0.997 N/C", "float", "barandinho_webinstruct", 0.0001, True),
+        # M (molar) MUST NOT be confused with m (metre)
+        ("0.5 M", "0.5 m", "expr", "barandinho_webinstruct", 0.01, False),
+        ("0.5 M", "0.5 m", "float", "barandinho_webinstruct", 0.01, False),
+        ("0.5 mol/L", "0.5 m", "float", "barandinho_webinstruct", 0.01, False),
+        # Case-sensitive chemical formulas & equations (ONLY periodic-table formulas differing only by case!)
+        ("CO_2", "Co_2", "expr", "barandinho_webinstruct", 0.01, False),
+        ("NaCl", "NACL", "expr", "barandinho_webinstruct", 0.01, False),
+        # Algebraic expressions must NOT be treated as chemical formulas (go to old symbolic path!)
+        ("A+B", "B+A", "expr", "barandinho_webinstruct", 0.01, True),
+        ("AB+AC", "AC+AB", "expr", "barandinho_webinstruct", 0.01, True),
+        ("AB", "BA", "expr", "barandinho_webinstruct", 0.01, True),
+        ("A^2+B^2", "B^2+A^2", "expr", "barandinho_webinstruct", 0.01, True),
+        # Mismatched numbers with LaTeX space
+        (r"43.5 \ m/s^2", "33.66 m/s^2", "expr", "barandinho_webinstruct", 0.01, False),
+        (r"43.5 \ m/s^2", "33.66 m/s^2", "float", "barandinho_webinstruct", 0.01, False),
+    ],
+)
+def test_faz4_webinstruct_units_spacing_and_case_sensitive_chem(
     pred: str,
     gold: str,
     answer_type: str,

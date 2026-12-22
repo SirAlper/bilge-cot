@@ -80,3 +80,47 @@ def test_pure_formula_without_prose_returns_one() -> None:
     res = analyze_turkish_ratio(text)
     assert res["total_sentences"] == 0
     assert res["tr_ratio"] == pytest.approx(1.0)
+
+
+@pytest.mark.parametrize(
+    "line",
+    [
+        "cos α x E b",
+        "tan37 sin37 cos37",
+        "mod mod mod",
+        "lim log ln max min x y",
+    ],
+)
+def test_formula_lines_excluded_from_sentence_count(line: str) -> None:
+    res = analyze_turkish_ratio(line)
+    assert res["total_sentences"] == 0
+    assert res["tr_sentences"] == 0
+    assert res["non_tr_sentences"] == []
+
+
+@pytest.mark.parametrize(
+    "line",
+    [
+        "But let's double-check the chain length",
+        "And we have an example achieving",
+    ],
+)
+def test_english_prose_lines_flagged_foreign(line: str) -> None:
+    res = analyze_turkish_ratio(line)
+    assert res["total_sentences"] == 1
+    assert res["tr_sentences"] == 0
+    assert len(res["non_tr_sentences"]) == 1
+
+
+def test_short_turkish_answer_line_not_foreign_and_non_latin_always_foreign() -> None:
+    tr_res = analyze_turkish_ratio("O halde cevap 15.")
+    assert tr_res["total_sentences"] == 1
+    assert tr_res["tr_sentences"] == 1
+    assert tr_res["non_tr_sentences"] == []
+
+    # CJK / Cyrillic / Arabic ALWAYS counted as foreign even with <2 real words
+    for foreign in ("设", "ответ", "الجواب"):
+        f_res = analyze_turkish_ratio(foreign)
+        assert f_res["total_sentences"] == 1
+        assert f_res["tr_sentences"] == 0
+        assert len(f_res["non_tr_sentences"]) == 1

@@ -1,0 +1,70 @@
+# Faz 4: Cevap (düşünce) filtreleme yapılandırması
+seed: 0
+profile: "free"  # free (Kaggle T4, <=4096) | full (<=16384)
+workers: 4
+
+tokenizer_dir: "models/bilge-9b-tokenizer-plain"
+pool_config: "configs/pool.yaml"  # gold_matching.webinstruct_rel_tol tek kaynaktan okunur
+
+profiles:
+  free:
+    max_total_tokens: 4096
+    buckets:
+      short_max: 1000
+      medium_max: 2500
+      long_max: 4096
+  full:
+    max_total_tokens: 16384
+    buckets:
+      short_max: 1500
+      medium_max: 4000
+      long_max: 16384
+
+inputs:
+  cold: "data/processed/pool_cold.jsonl"
+  val: "data/processed/pool_val.jsonl"
+  trans: "data/processed/pool_trans.jsonl"
+  eval_dir: "data/eval"
+  yks_subdir: "yks"
+
+outputs:
+  sft_all: "data/processed/sft_all.jsonl"
+  sft_val: "data/processed/sft_val.jsonl"
+  sft_trans: "data/processed/sft_trans.jsonl"
+  report_json: "reports/filter_report.json"
+  report_md: "reports/filter_report.md"
+  runs_dir: "outputs/filter"
+
+# Filtre eşikleri (ucuzdan pahalıya uygulanır)
+format:
+  forbidden_tokens:
+    - "<think>"
+    - "</think>"
+    - "<|im_start|>"
+    - "<|im_end|>"
+
+short_think:
+  min_think_tokens: 64
+
+repetition:
+  ngram_size: 4
+  max_ngram_repeat_ratio: 0.30
+  min_paragraph_chars: 40
+  max_paragraph_repeats: 3
+
+consistency:
+  tail_chars: 1500
+
+decontam:
+  ngram_size: 13
+  short_question_min_words: 6
+
+language:
+  max_foreign_script_chars: 0
+  min_tr_ratio: 0.95
+  min_alpha_chars: 8
+  metric_version: "v2_formula_filter"
+
+report:
+  rejected_examples_per_reason: 10
+  sample_review_size: 100

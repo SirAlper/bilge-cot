@@ -86,21 +86,45 @@ def mask_non_prose(text: str) -> str:
     return s.strip()
 
 
+_NON_LATIN_SCRIPT_RE = re.compile(r"[\u4e00-\u9fff\u0400-\u04ff\u0600-\u06ff]")
+_MATH_FUNC_TOKEN_RE = re.compile(
+    r"\b(?:sin|cos|tan|cot|log|ln|mod|lim|max|min)\d*\b",
+    flags=re.IGNORECASE,
+)
+
+
+def _has_enough_real_words(sentence: str, min_real_words: int = 2, min_word_len: int = 3) -> bool:
+    """Return False for formula-only lines (<2 real words >=3 letters after dropping math funcs & <=2-letter vars)."""
+    stripped = _MATH_FUNC_TOKEN_RE.sub(" ", sentence)
+    words = re.findall(r"[^\W\d_]+", stripped, flags=re.UNICODE)
+    real_words = [w for w in words if len(w) >= min_word_len]
+    return len(real_words) >= min_real_words
+
+
 def _extract_prose_sentences(cleaned: str, min_alpha_chars: int = 8) -> list[str]:
     if not cleaned:
         return []
     sentences: list[str] = []
     for raw_part in _SENTENCE_SPLIT_RE.split(cleaned):
         part = raw_part.strip(" -:;,.")
-        alpha_chars = re.findall(r"[^\W\d_]", part, flags=re.UNICODE)
-        if len(alpha_chars) >= min_alpha_chars:
+        if not part:
+            continue
+        # CJK / Cyrillic / Arabic script is ALWAYS retained (always flagged as foreign)
+        if _NON_LATIN_SCRIPT_RE.search(part):
             sentences.append(part)
+            continue
+        alpha_chars = re.findall(r"[^\W\d_]", part, flags=re.UNICODE)
+        if len(alpha_chars) < min_alpha_chars:
+            continue
+        if not _has_enough_real_words(part):
+            continue
+        sentences.append(part)
     return sentences
 
 
 def _is_turkish_sentence(sentence: str, detector: LanguageDetector) -> bool:
     # Fast check: CJK / Cyrillic / Arabic script is definitely non-Turkish
-    if re.search(r"[\u4e00-\u9fff\u0400-\u04ff\u0600-\u06ff]", sentence):
+    if _NON_LATIN_SCRIPT_RE.search(sentence):
         return False
 
     detected = detector.detect_language_of(sentence)
